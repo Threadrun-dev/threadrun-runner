@@ -33,7 +33,7 @@ The sandbox tests drive the `fake-agent` binary; no paid model is called.
 - The control plane holds the storage key and the audit hash chain; this repository never phones home.
 - The browser tool is a real Chromium on a virtual display, reachable through a signed live view.
 
-See `docs/internal/open-core-audit.md` for the exact boundary and the files that remain private, and `SECURITY.md`, `TRADEMARKS.md` and `docs/provenance.md` for the security, trademark and build-verification terms.
+See `docs/internal/open-core-audit.md` for the exact boundary and the files that remain private, and `SECURITY.md`, `TRADEMARKS.md`, `docs/architecture.md` and `docs/provenance.md` for the security, trademark, architecture and build-verification terms.
 
 ## License
 
