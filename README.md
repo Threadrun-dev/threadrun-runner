@@ -1,5 +1,7 @@
 # Threadrun runner
 
+Site: https://threadrun.dev · Public runner: https://github.com/Threadrun-dev/threadrun-runner
+
 The part of Threadrun that runs on the machine you own: the process inside each sandbox (`apps/sandboxd`), the ACP harness host (`crates/runner`), the shared wire and policy types (`crates/core`), the SSH installer and the Docker images it runs.
 
 Threadrun is a desktop app and self-hosted runner for coding agents. The runner clones a repository, starts an agent in a Docker container, enforces the control plane's policy, checkpoints the workspace, and pushes the branch it produced. The commercial desktop app, team web app, analytics, factories, loops and license issuer stay in the private control plane; this repository is the code that executes on your server.
