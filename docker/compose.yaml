@@ -1,0 +1,44 @@
+# Local "cloud". Build the sandbox image first:
+#   docker compose -f docker/compose.yaml --profile image build && docker compose -f docker/compose.yaml up --build
+name: threadrun
+services:
+  sandbox-image:
+    profiles: [image]
+    image: threadrun-sandbox:dev
+    build: { context: .., dockerfile: docker/Dockerfile, target: sandbox, args: { HARNESSES: "${HARNESSES:-1}" } }
+
+  docker-proxy:
+    image: tecnativa/docker-socket-proxy:latest
+    environment: { CONTAINERS: 1, NETWORKS: 1, VOLUMES: 1, POST: 1, IMAGES: 0, EXEC: 0, BUILD: 0, SWARM: 0, SYSTEM: 0 }
+    volumes: [/var/run/docker.sock:/var/run/docker.sock:ro]
+
+  server:
+    build: { context: .., dockerfile: docker/Dockerfile, target: server }
+    depends_on: [docker-proxy]
+    ports: ["127.0.0.1:8787:8787"]
+    volumes: [server-data:/data]
+    environment:
+      DOCKER_HOST: tcp://docker-proxy:2375
+      THREADRUN_REACH: network
+      THREADRUN_TOKEN: ${THREADRUN_TOKEN:-dev-token}
+      # An Enterprise license for servers set up by automation; the app saves one in the database instead.
+      THREADRUN_LICENSE: ${THREADRUN_LICENSE:-}
+      # Optional extra roles: operators run threads and factories; viewers only watch.
+      THREADRUN_OPERATOR_TOKEN: ${THREADRUN_OPERATOR_TOKEN:-}
+      THREADRUN_VIEWER_TOKEN: ${THREADRUN_VIEWER_TOKEN:-}
+      THREADRUN_SANDBOX_IMAGE: threadrun-sandbox:dev
+      THREADRUN_TOOLCHAINS: ${THREADRUN_TOOLCHAINS:-}
+      THREADRUN_POOL_SIZE: ${THREADRUN_POOL_SIZE:-1}
+      THREADRUN_PAUSE_SECS: ${THREADRUN_PAUSE_SECS:-60}
+      THREADRUN_SLEEP_SECS: ${THREADRUN_SLEEP_SECS:-600}
+      # Stopped this long: the workspace is archived and the container, network and volume are removed.
+      THREADRUN_ARCHIVE_SECS: ${THREADRUN_ARCHIVE_SECS:-3600}
+      THREADRUN_TURN_TIMEOUT_SECS: ${THREADRUN_TURN_TIMEOUT_SECS:-900}
+      THREADRUN_ENV_PASSTHROUGH: ANTHROPIC_API_KEY,OPENAI_API_KEY,GEMINI_API_KEY,OPENROUTER_API_KEY
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+
+volumes:
+  server-data:

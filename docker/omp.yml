@@ -1,0 +1,24 @@
+# Oh My Pi settings overlay for Threadrun sandboxes, passed as `omp acp --config /etc/threadrun/omp.yml`.
+# An overlay outranks global and project config, and this file is root-owned in the image.
+# Threads use API keys only: providers that sign in with a subscription or account (OAuth) are disabled, so no
+# stored login, token or `.env` entry can make them selectable. `anthropic` stays for ANTHROPIC_API_KEY; sandboxd
+# removes ANTHROPIC_OAUTH_TOKEN and the other *_OAUTH_TOKEN variables and stored logins before starting omp.
+disabledProviders:
+  - openai-codex
+  - github-copilot
+  - google-gemini-cli
+  - google-antigravity
+  - cursor
+  - devin
+  - factory-droid
+  - kimi-code
+  - qwen-portal
+  - xai-oauth
+  - muse-code
+  - ollama-cloud
+  - wafer-serverless
+  - gitlab-duo
+  - gitlab-duo-agent
+# Edits and commands go through ACP permission requests, so the workspace policy answers them.
+tools:
+  approvalMode: always-ask

@@ -1,0 +1,70 @@
+# The Threadrun runtime: control plane + filtered Docker API, from prebuilt images.
+# - This computer: started by the desktop app (Settings → Runners). Same project, services and data volume as
+#   compose.yaml, so existing threads carry over.
+# - Your server: installed by deploy/install.sh as /opt/threadrun/compose.yaml, run by systemd.
+# The ports are bound to 127.0.0.1 only: a server is reached through an SSH tunnel, never from the internet. 8788
+# (phone pages and web app only) is what Tailscale serves when phone access on this computer uses it.
+# Set THREADRUN_TOKEN, THREADRUN_SERVER_IMAGE and THREADRUN_SANDBOX_IMAGE (and THREADRUN_LOCATION/NAME on servers).
+name: threadrun
+x-logs: &logs
+  logging: { driver: json-file, options: { max-size: 10m, max-file: "2" } }
+services:
+  docker-proxy:
+    <<: *logs
+    image: tecnativa/docker-socket-proxy:latest
+    restart: unless-stopped
+    environment: { CONTAINERS: 1, NETWORKS: 1, VOLUMES: 1, POST: 1, IMAGES: 0, EXEC: 0, BUILD: 0, SWARM: 0, SYSTEM: 0, LOG_LEVEL: warning }
+    volumes: [/var/run/docker.sock:/var/run/docker.sock:ro]
+
+  server:
+    <<: *logs
+    image: ${THREADRUN_SERVER_IMAGE:?}
+    restart: unless-stopped
+    depends_on: [docker-proxy]
+    ports: ["127.0.0.1:8787:8787", "127.0.0.1:8788:8788"]
+    volumes: [server-data:/data]
+    environment:
+      DOCKER_HOST: tcp://docker-proxy:2375
+      THREADRUN_REACH: network
+      THREADRUN_LOCATION: ${THREADRUN_LOCATION:-local}
+      THREADRUN_NAME: ${THREADRUN_NAME:-}
+      THREADRUN_TOKEN: ${THREADRUN_TOKEN:?}
+      THREADRUN_LICENSE: ${THREADRUN_LICENSE:-}
+      THREADRUN_SANDBOX_IMAGE: ${THREADRUN_SANDBOX_IMAGE:?}
+      THREADRUN_TOOLCHAINS: ${THREADRUN_TOOLCHAINS:-}
+      THREADRUN_POOL_SIZE: ${THREADRUN_POOL_SIZE:-1}
+      THREADRUN_PAUSE_SECS: 60
+      THREADRUN_SLEEP_SECS: ${THREADRUN_SLEEP_SECS:-600}
+      THREADRUN_ARCHIVE_SECS: 3600
+      THREADRUN_TURN_TIMEOUT_SECS: 900
+      THREADRUN_PHONE_URL: ${THREADRUN_PHONE_URL:-}
+      THREADRUN_PHONE_TUNNEL: ${THREADRUN_PHONE_TUNNEL:-}
+
+  # Phone and web access (servers only, off by default): HTTPS with a Let's Encrypt certificate in front of the
+  # phone pages and the team's web app (/app/), which the server serves on 8788 with no other routes. Caddy proxies
+  # every path and WebSocket upgrades, and sets X-Forwarded-For. Turned on by deploy/phone.sh.
+  phone:
+    <<: *logs
+    image: caddy:2-alpine
+    profiles: [phone]
+    restart: unless-stopped
+    depends_on: [server]
+    ports: ["80:80", "443:443"]
+    command: caddy reverse-proxy --from ${THREADRUN_PHONE_DOMAIN:-localhost} --to server:8788
+    volumes: [phone-data:/data]
+
+  # Phone access on this computer through a Cloudflare quick tunnel (off by default, never on servers): a random
+  # https://….trycloudflare.com address to the phone pages and web app only, with no account. Cloudflare carries,
+  # and can read, the traffic. The server reads the address from the metrics server (THREADRUN_PHONE_TUNNEL).
+  # Turned on by the desktop app.
+  tunnel:
+    <<: *logs
+    image: cloudflare/cloudflared:latest
+    profiles: [tunnel]
+    restart: unless-stopped
+    depends_on: [server]
+    command: tunnel --no-autoupdate --metrics 0.0.0.0:2000 --url http://server:8788
+
+volumes:
+  server-data:
+  phone-data:

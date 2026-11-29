@@ -1,0 +1,17 @@
+[package]
+name = "threadrun-runner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+threadrun-core.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+similar = "3.2.1"
+base64 = "0.22"
+
+[lints]
+workspace = true

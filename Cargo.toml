@@ -1,0 +1,28 @@
+[workspace]
+resolver = "3"
+members = ["apps/sandboxd", "crates/core", "crates/runner"]
+
+[workspace.package]
+version = "2.5.2"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+tokio = { version = "1", features = ["full"] }
+anyhow = "1"
+threadrun-core = { path = "crates/core" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
+[profile.dev.package."*"]
+opt-level = 2
