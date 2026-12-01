@@ -459,6 +459,10 @@ pub enum Cmd {
     BrowserView {
         thread: Id,
     },
+    /// Admin only: end every member session on this runner (sign out everywhere).
+    SignOutAll,
+    /// Admin only: stop every running sandbox on this runner.
+    StopAll,
 }
 
 /// One stage of a [`Cmd::MergeStages`]: its own commit and whether its changes go into the merge.
@@ -921,12 +925,21 @@ fn iso_day(ms: u64) -> String {
 }
 
 /// What team members' threads may borrow from the owner when they set no login of their own.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TeamSettings {
     /// The owner's model logins (Claude, ChatGPT, OpenCode providers). On by default.
     pub owner_models: bool,
     /// The owner's GitHub login: commits and pull requests are then made as the owner. Off by default.
     pub owner_github: bool,
+    /// Each person's monthly spend cap in USD, from reported cost; `None` = no cap.
+    #[serde(default)]
+    pub member_month_usd: Option<f64>,
+    /// The team's monthly spend cap in USD, from reported cost; `None` = no cap.
+    #[serde(default)]
+    pub team_month_usd: Option<f64>,
+    /// Where approvals, budget stops and finished or failed runs are posted; empty = off.
+    #[serde(default)]
+    pub notify_url: String,
 }
 
 /// A runner's company sign-in settings (OpenID Connect), as an admin edits them.
