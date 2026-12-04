@@ -463,6 +463,14 @@ pub enum Cmd {
     SignOutAll,
     /// Admin only: stop every running sandbox on this runner.
     StopAll,
+    /// Admin: the runner's SAML 2.0 sign-in setup, without the metadata XML. Answered with `Msg::Saml`.
+    Saml,
+    /// Admin: saves the SAML 2.0 identity provider metadata and entity ID and applies them at once. Empty metadata
+    /// removes the saved setup. Answered with `Msg::Saml`.
+    SetSaml {
+        metadata: String,
+        entity_id: String,
+    },
 }
 
 /// One stage of a [`Cmd::MergeStages`]: its own commit and whether its changes go into the merge.
@@ -659,6 +667,9 @@ pub enum Msg {
         thread: Id,
         url: Option<String>,
     },
+    /// The runner's SAML 2.0 sign-in setup; the reply to `Cmd::Saml` and `Cmd::SetSaml`. The metadata XML is never
+    /// sent back to the app.
+    Saml(SamlSettings),
 }
 
 /// A durable fact an agent remembered, as the Memory page shows it: plaintext, with where it came from.
@@ -961,7 +972,7 @@ pub struct SsoSettings {
     pub only: bool,
     /// The runner's public HTTPS address, which builds the callback and sign-in links; `None` when it has none.
     pub public_url: Option<String>,
-    /// Whether a SAML identity provider is configured from the runner's environment (it stays environment-only).
+    /// Whether a SAML identity provider is configured (in the app, or from the runner's environment).
     pub saml: bool,
 }
 
@@ -986,6 +997,23 @@ impl SsoSettings {
     pub fn enabled(&self) -> bool {
         (!self.issuer.trim().is_empty() && !self.client_id.trim().is_empty()) || self.saml
     }
+}
+
+/// A runner's SAML 2.0 sign-in setup, as an admin's app sees it. The identity provider's metadata XML is never sent
+/// back to the app.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SamlSettings {
+    /// Whether this runner's build has SAML compiled in.
+    pub available: bool,
+    /// Whether an identity provider is configured.
+    pub configured: bool,
+    /// The runner's SAML entity ID, as registered with the provider. For an unconfigured runner this is the public
+    /// address, ready to use.
+    pub entity_id: String,
+    /// The assertion consumer service URL to register with the provider; `None` without a public HTTPS address.
+    pub acs_url: Option<String>,
+    /// How many bytes of metadata are saved.
+    pub metadata_bytes: usize,
 }
 
 /// A runner's enterprise license state, as an admin's app sees it. The site code is what an admin sends the

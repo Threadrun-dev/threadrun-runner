@@ -235,7 +235,9 @@ impl Runner {
                         _ => {}
                     }
                 }
-                match inner.set_config(&id, &value).await {
+                let set =
+                    if id == "model" { inner.set_model(&value).await } else { inner.set_config(&id, &value).await };
+                match set {
                     Ok(c) => config = Some(c),
                     // Only a wrong model matters enough to show as an error; other options fall back to defaults.
                     Err(e) if id == "model" => inner.emit(Kind::Error(format!("{id} = {value}: {e:#}"))),
@@ -412,6 +414,12 @@ fn approves(kinds: &[(String, String)], option: &str) -> bool {
                 && !option.contains("reject")
         }
     }
+}
+
+/// Whether an ACP error is the provider catalog not being loaded yet, not a bad model choice.
+fn model_not_ready(e: &anyhow::Error) -> bool {
+    let text = format!("{e:#}").to_ascii_lowercase();
+    text.contains("model not found") || text.contains("invalidmodel") || text.contains("invalid model")
 }
 
 fn lock<T>(m: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -641,6 +649,23 @@ impl Inner {
         lock(&self.pending).insert(id, tx);
         self.write(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})).await?;
         Ok(rx)
+    }
+
+    /// Sets the model, retrying while the harness's catalog is still loading. OpenCode's first `session/new` can
+    /// omit providers (OpenCode Go among them) until its plugins activate; selecting a model then fails with
+    /// "model not found" and the session keeps its default (Big Pickle). A short retry lets the catalog catch up.
+    async fn set_model(&self, value: &str) -> Result<Value> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut wait = Duration::from_millis(50);
+        loop {
+            match self.set_config("model", value).await {
+                Ok(config) => return Ok(config),
+                Err(e) if model_not_ready(&e) && std::time::Instant::now() < deadline => {}
+                Err(e) => return Err(e),
+            }
+            tokio::time::sleep(wait).await;
+            wait = (wait * 2).min(Duration::from_millis(500));
+        }
     }
 
     async fn set_config(&self, id: &str, value: &str) -> Result<Value> {

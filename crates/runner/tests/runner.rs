@@ -47,6 +47,23 @@ async fn models_and_modes_work_as_config_options() {
 }
 
 #[tokio::test]
+async fn a_model_missing_from_the_first_catalog_is_retried() {
+    let (tx, mut rx) = unbounded_channel();
+    let cmd = vec![env!("CARGO_BIN_EXE_fake-agent").to_string()];
+    let options = vec![("model".to_string(), "smart".to_string())];
+    let env = vec![("FAKE_ACP_SLOW_MODEL".to_string(), "2".to_string())];
+    let launch = Launch { cmd, cwd: ".".into(), options, env, ..Default::default() };
+    let _runner = Runner::spawn(Id::new("t1").unwrap(), launch, 0, tx).await.unwrap();
+    let boot = turn(&mut rx).await;
+    assert!(!boot.iter().any(|e| matches!(e.kind, Kind::Error(_))), "{boot:?}");
+    let current = boot.iter().find_map(|e| match &e.kind {
+        Kind::Config(opts) => opts.iter().find(|o| o.id == "model").map(|o| o.value.clone()),
+        _ => None,
+    });
+    assert_eq!(current.as_deref(), Some("smart"), "the retried model is applied before the first turn");
+}
+
+#[tokio::test]
 async fn prompt_permission_and_cancel() {
     let (runner, mut rx) = start(10).await;
     let boot = turn(&mut rx).await;

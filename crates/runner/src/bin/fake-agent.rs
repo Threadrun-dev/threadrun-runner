@@ -6,7 +6,8 @@
 //! "die mid-edit" exits half-way through an edit of `f.txt`.
 //! With `FAKE_ACP_LEGACY` set, it offers `models` and `modes` instead of `configOptions` (as Gemini CLI does).
 //! With `FAKE_ACP_LOAD` set, it offers `loadSession`: loading replays an old message and resumes the session's
-//! cumulative cost at $1.
+//! cumulative cost at $1. With `FAKE_ACP_SLOW_MODEL=N`, the first N model selections fail with "model not found",
+//! as OpenCode's first session does before its provider catalog loads.
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, mpsc};
@@ -47,6 +48,7 @@ fn main() {
         }
     });
     let (mut model, mut effort, mut spent) = ("fast".to_string(), "low".to_string(), 0.0);
+    let mut slow_model = std::env::var("FAKE_ACP_SLOW_MODEL").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
     for req in rx.iter() {
         let reply = |result: Value| send(json!({"jsonrpc": "2.0", "id": req["id"], "result": result}));
         match req["method"].as_str() {
@@ -68,6 +70,12 @@ fn main() {
             Some("session/set_model" | "session/set_mode") => reply(json!({})),
             Some("session/set_config_option") => {
                 let value = req["params"]["value"].as_str().unwrap_or_default().to_string();
+                if req["params"]["configId"].as_str() == Some("model") && slow_model > 0 {
+                    slow_model -= 1;
+                    let error = json!({"code": -32602, "message": format!("Invalid params: model not found: {value}")});
+                    send(json!({"jsonrpc": "2.0", "id": req["id"], "error": error}));
+                    continue;
+                }
                 match req["params"]["configId"].as_str() {
                     Some("model") => model = value,
                     Some("effort") => effort = value,
