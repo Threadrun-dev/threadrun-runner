@@ -239,8 +239,13 @@ impl Runner {
                     if id == "model" { inner.set_model(&value).await } else { inner.set_config(&id, &value).await };
                 match set {
                     Ok(c) => config = Some(c),
-                    // Only a wrong model matters enough to show as an error; other options fall back to defaults.
-                    Err(e) if id == "model" => inner.emit(Kind::Error(format!("{id} = {value}: {e:#}"))),
+                    // A wrong model must fail the turn: continuing on the session default can silently run on
+                    // another model (for example Big Pickle) and spend the wrong quota.
+                    Err(e) if id == "model" => {
+                        let message = format!("{id} = {value}: {e:#}");
+                        inner.emit(Kind::Error(message.clone()));
+                        return Err(anyhow!(message));
+                    }
                     Err(e) => inner.emit(Kind::Log(format!("Couldn't set {id} = {value} ({e:#}): using the default"))),
                 }
             }
@@ -655,7 +660,7 @@ impl Inner {
     /// omit providers (OpenCode Go among them) until its plugins activate; selecting a model then fails with
     /// "model not found" and the session keeps its default (Big Pickle). A short retry lets the catalog catch up.
     async fn set_model(&self, value: &str) -> Result<Value> {
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
         let mut wait = Duration::from_millis(50);
         loop {
             match self.set_config("model", value).await {

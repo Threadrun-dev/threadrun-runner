@@ -441,8 +441,9 @@ async function go(url, timeout = 30000) {
     const message = String(e?.message || e);
     if (/ERR_(TUNNEL|PROXY)_CONNECTION_FAILED|ERR_BLOCKED_BY_CLIENT/.test(message)) {
       throw new Error(
-        `The runner's network policy blocked ${url.hostname}. Allow it in Settings → Governance → Network egress ` +
-          `(or the thread's blocked-sites banner), then ask again.`,
+        `The runner's network policy blocked ${url.hostname}. Stop and ask the person to allow it in Settings → ` +
+          `Governance → Network egress (or the thread's blocked-sites notice). Wait for them to confirm before trying ` +
+          `again; do not navigate elsewhere or continue until they confirm.`,
       );
     }
     throw e;
@@ -789,8 +790,13 @@ for await (const line of rl) {
             "This is the thread's browser. Use browser_navigate to open a page, then act on the refs from " +
             "browser_snapshot/browser_navigate. When a site asks for a password, one-time code, CAPTCHA or " +
             "payment confirmation or an identity-provider sign-in, call browser_login: it gives the person a live " +
-            "view, and they type the secret or finish the sign-in themselves. Never ask for or repeat a password. " +
-            "Screenshots are returned for the person to see.",
+            "view, and they type the secret or finish the sign-in themselves. Do not click Google, Microsoft, " +
+            "GitHub or SSO buttons yourself: call browser_login and let the person choose. When the network policy " +
+            "blocks a host, stop, name the host, ask the person to allow it, and wait for them to confirm before " +
+            "trying again. Never ask for or repeat a password. If a page crashes or closes, call browser_snapshot " +
+            "or browser_navigate again; the MCP server restarts Chromium. Never use bash, curl or the live view URL " +
+            "to check or restart the browser, and never restart the sandbox for a browser failure. The live view " +
+            "is for the person. Screenshots are returned for the person to see.",
         };
         break;
       case "ping":
