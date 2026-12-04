@@ -127,9 +127,10 @@ const TOOLS = [
   ),
   tool(
     "browser_login",
-    "Open a sign-in page and give the person a live view to log in themselves. Use it when a page asks for a \
-     password, one-time code, CAPTCHA or bank confirmation: they type into the live view, so nothing secret goes \
-     through you. After they say they are done, call browser_login_done.",
+    "Open a sign-in page and give the person a live view to sign in themselves. Use it for a username/password \
+     prompt, SSO (Okta, Microsoft, Google, Auth0 and the like), a one-time code, a CAPTCHA or a bank \
+     confirmation: they type into the live view, so nothing secret goes through you. Ask them to use the live view, \
+     wait, and after they say they are done call browser_login_done.",
     { url: { type: "string", description: "The sign-in page (default: the page that is open)" } },
   ),
   tool("browser_login_done", "The person finished in the live view: read the page and continue."),
@@ -398,6 +399,30 @@ function element(ref) {
   return page.locator(`[data-threadrun-ref="${value}"]`).first();
 }
 
+const SECRET = "That field asks for a secret (a password, one-time code, card detail or CAPTCHA). Call browser_login " +
+  "and let the person type it in the live view; never type it yourself.";
+/** A field only the person may fill: the agent's typing is refused before anything is entered. */
+async function secretField(el) {
+  return el.evaluate((node) => {
+    if (!["INPUT", "TEXTAREA"].includes(node.tagName)) return false;
+    if (node.getAttribute("type") === "password") return true;
+    if (/current-password|new-password|one-time-code/i.test(node.getAttribute("autocomplete") || "")) return true;
+    const attrs = ["name", "id", "placeholder", "aria-label"].map((a) => node.getAttribute(a) || "").join(" ");
+    return /password|passcode|one[- ]?time|verification code|security code|card number|cvc|cvv|captcha/i.test(attrs);
+  }).catch(() => false);
+}
+/** The same rule for whatever the page has focused, so a click then keypress cannot enter a secret either. */
+async function focusedSecret() {
+  return page.evaluate(() => {
+    const node = document.activeElement;
+    if (!node || !["INPUT", "TEXTAREA"].includes(node.tagName)) return false;
+    if (node.getAttribute("type") === "password") return true;
+    if (/current-password|new-password|one-time-code/i.test(node.getAttribute("autocomplete") || "")) return true;
+    const attrs = ["name", "id", "placeholder", "aria-label"].map((a) => node.getAttribute(a) || "").join(" ");
+    return /password|passcode|one[- ]?time|verification code|security code|card number|cvc|cvv|captcha/i.test(attrs);
+  }).catch(() => false);
+}
+
 /** Records where an agent action landed, so the live view can draw a caret there. */
 async function noteAction(action, x, y, text) {
   lastAction = { action, x: Math.round(x), y: Math.round(y), text: text ? String(text).slice(0, 80) : "", at: Date.now() };
@@ -464,6 +489,7 @@ async function runTool(name, args) {
     }
     case "browser_type": {
       const el = element(args.ref);
+      if (await secretField(el)) return fail(SECRET);
       await noteElement("type", args.ref, String(args.text ?? ""));
       await el.fill(String(args.text ?? ""));
       if (args.submit) await el.press("Enter");
@@ -471,9 +497,11 @@ async function runTool(name, args) {
       return observe();
     }
     case "browser_fill_form": {
-      const first = (args.fields || [])[0];
+      const fields = args.fields || [];
+      for (const field of fields) if (await secretField(element(field.ref))) return fail(SECRET);
+      const first = fields[0];
       if (first) await noteElement("fill", first.ref, String(first.value ?? ""));
-      for (const field of args.fields || []) await element(field.ref).fill(String(field.value ?? ""));
+      for (const field of fields) await element(field.ref).fill(String(field.value ?? ""));
       if (args.submit) await element(args.submit).click({ timeout: 10000 });
       await settle();
       return observe();
@@ -487,6 +515,7 @@ async function runTool(name, args) {
       return observe();
     }
     case "browser_press_key": {
+      if (await focusedSecret()) return fail(SECRET);
       await noteAction("key", VIEWPORT.width / 2, VIEWPORT.height / 2, String(args.key || "Enter"));
       await page.keyboard.press(String(args.key || "Enter"));
       await settle();
@@ -544,7 +573,7 @@ async function runTool(name, args) {
       return {
         content: [{
           type: "text",
-          text: `The person can sign in at ${url}\n\nAsk them to open it, log in (including any one-time code or CAPTCHA) and say when they are done. Do not ask for their password or code: they type into the live view, not into the chat. While a field you typed in is on the page, snapshots leave its value out and return no screenshot. Password fields are masked. Then call browser_login_done and continue.`,
+          text: `The person can sign in at ${url}\n\nAsk them to open it, sign in (including any identity provider such as Okta, Microsoft, Google or Auth0, a one-time code or a CAPTCHA) and say when they are done. Do not ask for their password or code: they type into the live view, not into the chat. If the provider needs a passkey, a native device prompt or an email magic link, the live view may not complete it; ask them to use a method that gives a code. While a field you typed in is on the page, snapshots leave its value out and return no screenshot. Password fields are masked. Wait for them, then call browser_login_done and read the page before continuing.`,
         }],
         isError: false,
       };
@@ -578,7 +607,7 @@ const PAGE = `<!doctype html><meta charset="utf-8"><meta name="viewport" content
  #drop{position:fixed;inset:0;display:none;place-items:center;background:rgba(0,0,0,.55);z-index:9;font-size:16px;pointer-events:none}
  #drop.on{display:grid}
 </style>
-<header><b>Threadrun browser</b><span id="u"></span><span id="s">connecting…</span><span class="hint">Click and type; drag files to upload</span></header>
+<header><b>Threadrun browser</b><span id="u"></span><span id="s">connecting…</span><span class="hint">Click and type; drag files to upload; sign in here when asked</span></header>
 <div id="stage"><img id="shot" alt="The page in the thread's browser"><div id="caret"></div><div id="act"></div></div>
 <div id="drop">Drop files into the page</div>
 <script>
@@ -759,8 +788,9 @@ for await (const line of rl) {
           instructions:
             "This is the thread's browser. Use browser_navigate to open a page, then act on the refs from " +
             "browser_snapshot/browser_navigate. When a site asks for a password, one-time code, CAPTCHA or " +
-            "payment confirmation, call browser_login: it gives the person a live view, and they type the secret " +
-            "themselves. Never ask for or repeat a password. Screenshots are returned for the person to see.",
+            "payment confirmation or an identity-provider sign-in, call browser_login: it gives the person a live " +
+            "view, and they type the secret or finish the sign-in themselves. Never ask for or repeat a password. " +
+            "Screenshots are returned for the person to see.",
         };
         break;
       case "ping":
