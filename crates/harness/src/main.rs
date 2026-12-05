@@ -58,6 +58,9 @@ struct App {
     mcp: Arc<Mutex<Vec<Arc<McpServer>>>>,
     /// Exposed tool name -> the server and the server's own tool name.
     mcp_tools: McpTools,
+    /// Models discovered from the providers this thread has credentials for (`models.dev`), as
+    /// `(provider/model, name, context)`.
+    dynamic: Arc<Mutex<Vec<(String, String, u64)>>>,
 }
 
 impl App {
@@ -99,7 +102,8 @@ impl App {
     async fn config(&self) -> Value {
         let model = self.model.lock().await.clone();
         let effort = self.effort.lock().await.clone();
-        let models: Vec<Value> = models().iter().map(|(id, name, _)| json!({"value": id, "name": name})).collect();
+        let models: Vec<Value> =
+            self.all_models().await.iter().map(|(id, name, _)| json!({"value": id, "name": name})).collect();
         let efforts: Vec<Value> = EFFORTS.iter().map(|e| json!({"value": e, "name": capitalize(e)})).collect();
         json!([
             {"id": "model", "name": "Model", "category": "model", "type": "select",
@@ -109,55 +113,20 @@ impl App {
         ])
     }
 
-    fn base_url(&self) -> String {
-        std::env::var("THREADRUN_HARNESS_BASE_URL")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .map(|v| v.trim_end_matches('/').to_string())
-            .unwrap_or_else(|| DEFAULT_BASE.to_string())
+    /// The free list plus the models discovered for this thread's providers.
+    async fn all_models(&self) -> Vec<(String, String, u64)> {
+        let mut out = models();
+        for (id, name, context) in self.dynamic.lock().await.iter().cloned() {
+            if !out.iter().any(|(have, _, _)| *have == id) {
+                out.push((id, name, context));
+            }
+        }
+        out
     }
 
-    fn api_key(&self) -> Option<String> {
-        for key in ["THREADRUN_HARNESS_API_KEY", "OPENCODE_API_KEY"] {
-            if let Ok(v) = std::env::var(key)
-                && !v.trim().is_empty()
-            {
-                return Some(v.trim().to_string());
-            }
-        }
-        // The desktop keeps OpenCode's logins in one JSON blob; an OpenCode plan key is under `opencode`.
-        if let Ok(raw) = std::env::var("OPENCODE_AUTH_JSON")
-            && let Ok(Value::Object(logins)) = serde_json::from_str::<Value>(&raw)
-        {
-            for provider in ["opencode", "opencode-go", "opencode-zen"] {
-                if let Some(key) = logins.get(provider).and_then(|v| v["key"].as_str())
-                    && !key.trim().is_empty()
-                {
-                    return Some(key.trim().to_string());
-                }
-            }
-        }
-        let base = self.base_url();
-        let by_endpoint = [
-            ("openai.com", "OPENAI_API_KEY"),
-            ("openrouter.ai", "OPENROUTER_API_KEY"),
-            ("anthropic.com", "ANTHROPIC_API_KEY"),
-            ("generativelanguage.googleapis.com", "GEMINI_API_KEY"),
-        ];
-        for (host, key) in by_endpoint {
-            if base.contains(host)
-                && let Ok(v) = std::env::var(key)
-                && !v.trim().is_empty()
-            {
-                return Some(v.trim().to_string());
-            }
-        }
-        None
-    }
-
-    /// The model's context window, from the free list or a `NAME:CONTEXT` override.
-    fn context(&self, model: &str) -> u64 {
-        models().iter().find(|(id, _, _)| id.as_str() == model).map(|(_, _, c)| *c).unwrap_or(128_000)
+    /// The model's context window, from the free list, the discovered models or a `NAME:CONTEXT` override.
+    async fn context(&self, model: &str) -> u64 {
+        self.all_models().await.iter().find(|(id, _, _)| id.as_str() == model).map(|(_, _, c)| *c).unwrap_or(128_000)
     }
 
     async fn state_path(&self, session: &str) -> PathBuf {
@@ -442,6 +411,252 @@ fn capitalize(s: &str) -> String {
     }
 }
 
+/// An OpenAI-compatible model provider the built-in harness can call, and where it lives.
+struct Provider {
+    id: &'static str,
+    key: &'static str,
+    base: &'static str,
+}
+
+const PROVIDERS: &[Provider] = &[
+    Provider { id: "opencode", key: "OPENCODE_API_KEY", base: DEFAULT_BASE },
+    Provider { id: "opencode-go", key: "OPENCODE_API_KEY", base: "https://opencode.ai/inference/go/openai/v1" },
+    Provider { id: "openai", key: "OPENAI_API_KEY", base: "https://api.openai.com/v1" },
+    Provider { id: "google", key: "GEMINI_API_KEY", base: "https://generativelanguage.googleapis.com/v1beta/openai" },
+    Provider { id: "mistral", key: "MISTRAL_API_KEY", base: "https://api.mistral.ai/v1" },
+    Provider { id: "openrouter", key: "OPENROUTER_API_KEY", base: "https://openrouter.ai/api/v1" },
+    Provider { id: "deepseek", key: "DEEPSEEK_API_KEY", base: "https://api.deepseek.com/v1" },
+    Provider { id: "groq", key: "GROQ_API_KEY", base: "https://api.groq.com/openai/v1" },
+    Provider { id: "xai", key: "XAI_API_KEY", base: "https://api.x.ai/v1" },
+];
+
+fn provider_of(id: &str) -> Option<&'static Provider> {
+    PROVIDERS.iter().find(|p| p.id == id)
+}
+
+fn env_key(name: &str) -> Option<String> {
+    std::env::var(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+}
+
+/// OpenCode's stored logins: from the env when the caller passes them (the terminal), else from the `auth.json`
+/// file the sandbox writes before the agent starts (`$OPENCODE_AUTH_JSON` is removed from the env there).
+fn opencode_logins() -> serde_json::Map<String, Value> {
+    let parse = |raw: &str| match serde_json::from_str::<Value>(raw) {
+        Ok(Value::Object(logins)) => Some(logins),
+        _ => None,
+    };
+    if let Ok(raw) = std::env::var("OPENCODE_AUTH_JSON")
+        && let Some(logins) = parse(&raw)
+    {
+        return logins;
+    }
+    if let Some(path) = opencode_auth_path()
+        && let Ok(raw) = std::fs::read_to_string(path)
+        && let Some(logins) = parse(&raw)
+    {
+        return logins;
+    }
+    serde_json::Map::new()
+}
+
+fn opencode_auth_path() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(dir).join("opencode/auth.json"));
+    }
+    std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(|home| PathBuf::from(home).join(".local/share/opencode/auth.json"))
+}
+
+/// An OpenCode plan key: the env, or the provider's `key` entry in OpenCode's stored logins. Free models need none.
+fn opencode_key(provider: &str) -> Option<String> {
+    if let Some(key) = env_key("OPENCODE_API_KEY") {
+        return Some(key);
+    }
+    let logins = opencode_logins();
+    let names: &[&str] = if provider == "opencode-go" { &["opencode-go"] } else { &["opencode", "opencode-zen"] };
+    names.iter().find_map(|name| {
+        logins.get(*name).and_then(|v| v["key"].as_str()).map(str::trim).filter(|k| !k.is_empty()).map(String::from)
+    })
+}
+
+/// The API key for a model provider, or none when this thread has no login for it.
+fn key_for(provider: &str) -> Option<String> {
+    match provider {
+        "opencode" | "opencode-go" => opencode_key(provider),
+        _ => provider_key(provider),
+    }
+}
+
+fn provider_key(provider: &str) -> Option<String> {
+    provider_of(provider).and_then(|p| env_key(p.key))
+}
+
+/// The key for a custom `THREADRUN_HARNESS_BASE_URL`, picked by host like before.
+fn key_for_host(base: &str) -> Option<String> {
+    if let Some(key) = env_key("THREADRUN_HARNESS_API_KEY") {
+        return Some(key);
+    }
+    if base.contains("opencode.ai")
+        && let Some(key) = opencode_key("opencode")
+    {
+        return Some(key);
+    }
+    for p in PROVIDERS {
+        if p.id != "opencode"
+            && p.id != "opencode-go"
+            && base.contains(host_of(p.base))
+            && let Some(key) = env_key(p.key)
+        {
+            return Some(key);
+        }
+    }
+    env_key("OPENCODE_API_KEY")
+}
+
+fn host_of(base: &str) -> &str {
+    base.split_once("://").map_or(base, |(_, rest)| rest).split('/').next().unwrap_or_default()
+}
+
+/// Where a model's request goes and the key it uses: `provider/model` goes to that provider, a bare id to
+/// OpenCode (which serves the free models).
+fn route(model: &str) -> (String, Option<String>) {
+    if let Ok(base) = std::env::var("THREADRUN_HARNESS_BASE_URL") {
+        let base = base.trim().trim_end_matches('/').to_string();
+        if !base.is_empty() {
+            let key = key_for_host(&base);
+            return (base, key);
+        }
+    }
+    if let Some((id, _)) = model.split_once('/')
+        && let Some(p) = provider_of(id)
+    {
+        return (p.base.to_string(), key_for(id));
+    }
+    (DEFAULT_BASE.to_string(), key_for("opencode"))
+}
+
+/// The id a provider expects: our `provider/model` names are ours, so strip the provider (OpenRouter ids keep
+/// their own slash). A custom base URL and a bare id are sent unchanged.
+fn api_model(model: &str) -> String {
+    let overridden = std::env::var("THREADRUN_HARNESS_BASE_URL").ok().is_some_and(|v| !v.trim().is_empty());
+    if !overridden
+        && let Some((id, rest)) = model.split_once('/')
+        && provider_of(id).is_some()
+    {
+        return rest.to_string();
+    }
+    model.to_string()
+}
+
+fn cache_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(dir).join("threadrun");
+    }
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(home).join(".cache/threadrun");
+    }
+    std::env::temp_dir().join("threadrun")
+}
+
+/// The model catalog (models.dev, MIT): providers, their models, limits and capabilities. Cached for a day.
+async fn models_dev() -> Result<Value> {
+    let path = cache_dir().join("models.dev.json");
+    let fresh = tokio::fs::metadata(&path)
+        .await
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age < Duration::from_secs(24 * 3600));
+    if fresh
+        && let Ok(bytes) = tokio::fs::read(&path).await
+        && let Ok(value) = serde_json::from_slice::<Value>(&bytes)
+    {
+        return Ok(value);
+    }
+    match fetch_models_dev().await {
+        Ok(bytes) => {
+            if let Some(dir) = path.parent() {
+                let _ = tokio::fs::create_dir_all(dir).await;
+            }
+            let _ = tokio::fs::write(&path, &bytes).await;
+            let value = serde_json::from_slice(&bytes)?;
+            Ok(value)
+        }
+        Err(e) => {
+            let bytes = tokio::fs::read(&path).await.context("reading the models cache")?;
+            serde_json::from_slice(&bytes).map_err(|_| e)
+        }
+    }
+}
+
+async fn fetch_models_dev() -> Result<Vec<u8>> {
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(20)).build()?;
+    let response = client
+        .get("https://models.dev/api.json")
+        .header("user-agent", "threadrun-harness")
+        .send()
+        .await?
+        .error_for_status()?;
+    let bytes = response.bytes().await?;
+    Ok(bytes.to_vec())
+}
+
+/// The chat models `available` providers offer, as `provider/model` with their context windows. Non-chat and
+/// non-text models are left out; the six free models already listed bare are not repeated.
+fn models_from_catalog(catalog: &Value, available: &[&str]) -> Vec<(String, String, u64)> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for id in available {
+        let Some(models) = catalog.get(*id).and_then(|p| p.get("models")).and_then(Value::as_object) else {
+            continue;
+        };
+        for (model_id, info) in models {
+            if *id == "opencode" && FREE_MODELS.iter().any(|(free, _, _)| *free == model_id.as_str()) {
+                continue;
+            }
+            if info["tool_call"].as_bool() == Some(false) {
+                continue;
+            }
+            if let Some(output) = info["modalities"]["output"].as_array()
+                && !output.iter().any(|m| m.as_str() == Some("text"))
+            {
+                continue;
+            }
+            let full = format!("{id}/{model_id}");
+            if !seen.insert(full.clone()) {
+                continue;
+            }
+            let name = info["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(model_id.as_str()).to_string();
+            let context = info["limit"]["context"].as_u64().filter(|c| *c > 0).unwrap_or(128_000);
+            out.push((full, name, context));
+        }
+    }
+    out
+}
+
+/// Offers the models this thread's credentials unlock, then reports the new options. Runs after `session/new` so
+/// a slow catalog never delays the session; a failure leaves the free models in place.
+async fn discover(app: &App) {
+    if std::env::var_os("THREADRUN_HARNESS_OFFLINE").is_some() {
+        return;
+    }
+    if std::env::var("THREADRUN_HARNESS_BASE_URL").ok().is_some_and(|v| !v.trim().is_empty()) {
+        return;
+    }
+    let available: Vec<&'static str> = PROVIDERS.iter().map(|p| p.id).filter(|id| key_for(id).is_some()).collect();
+    if available.is_empty() {
+        return;
+    }
+    let Ok(catalog) = models_dev().await else { return };
+    let list = models_from_catalog(&catalog, &available);
+    if list.is_empty() {
+        return;
+    }
+    *app.dynamic.lock().await = list;
+    app.update(json!({"sessionUpdate": "config_option_update", "configOptions": app.config().await})).await;
+}
+
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
@@ -589,6 +804,7 @@ async fn run() -> Result<()> {
         http,
         mcp: Arc::new(Mutex::new(Vec::new())),
         mcp_tools: Arc::new(Mutex::new(HashMap::new())),
+        dynamic: Arc::new(Mutex::new(Vec::new())),
     };
     let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
     tokio::spawn(read_stdin(tx, app.pending.clone()));
@@ -644,6 +860,8 @@ async fn handle(app: &App, msg: Value) {
             app.tokens.store(0, SeqCst);
             app.spawn_mcp(&params["mcpServers"]).await;
             app.reply(&id, json!({"sessionId": session, "configOptions": app.config().await})).await;
+            let app = app.clone();
+            tokio::spawn(async move { discover(&app).await });
         }
         "session/load" => {
             let session = params["sessionId"].as_str().unwrap_or_default().to_string();
@@ -653,6 +871,8 @@ async fn handle(app: &App, msg: Value) {
             }
             app.spawn_mcp(&params["mcpServers"]).await;
             app.reply(&id, json!({"sessionId": session, "configOptions": app.config().await})).await;
+            let app = app.clone();
+            tokio::spawn(async move { discover(&app).await });
         }
         "session/set_config_option" => {
             let config_id = params["configId"].as_str().unwrap_or_default();
@@ -745,7 +965,7 @@ async fn turn(app: &App) -> Result<TurnUsage> {
     app.cancel.store(false, SeqCst);
     let mut rounds = 0;
     let model = app.model.lock().await.clone();
-    let size = app.context(&model);
+    let size = app.context(&model).await;
     let mut input = 0u64;
     let mut output = 0u64;
     loop {
@@ -799,7 +1019,7 @@ async fn turn(app: &App) -> Result<TurnUsage> {
 /// Keep the conversation inside the model's window: keep the recent turns, drop the middle, and tell the runner.
 async fn compact(app: &App) {
     let model = app.model.lock().await.clone();
-    let size = app.context(&model);
+    let size = app.context(&model).await;
     let (used, trimmed) = {
         let mut history = app.history.lock().await;
         let used = estimate_tokens(&history);
@@ -848,16 +1068,17 @@ async fn stream(app: &App) -> Result<(String, Vec<ToolCall>, (u64, u64))> {
         list.extend(app.mcp_specs().await);
     }
     let body = json!({
-        "model": model,
+        "model": api_model(&model),
         "messages": messages,
         "tools": tools,
         "tool_choice": "auto",
         "stream": true,
         "stream_options": {"include_usage": true},
     });
-    let url = format!("{}/chat/completions", app.base_url());
+    let (base, key) = route(&model);
+    let url = format!("{base}/chat/completions");
     let mut request = app.http.post(&url).json(&body);
-    if let Some(key) = app.api_key() {
+    if let Some(key) = key {
         request = request.bearer_auth(key);
     }
     let response = request.send().await.with_context(|| format!("calling {url}"))?;
@@ -1258,5 +1479,42 @@ mod tests {
     fn clip_stays_on_a_char_boundary() {
         let s = clip("é".repeat(10), 5);
         assert!(s.starts_with('é'));
+    }
+
+    #[test]
+    fn routes_provider_models_to_their_endpoints() {
+        assert_eq!(route("big-pickle").0, DEFAULT_BASE);
+        assert_eq!(route("opencode-go/kimi").0, "https://opencode.ai/inference/go/openai/v1");
+        assert_eq!(route("mistral/ministral-8b-2512").0, "https://api.mistral.ai/v1");
+        assert_eq!(route("openai/gpt-4.1").0, "https://api.openai.com/v1");
+    }
+
+    #[test]
+    fn strips_the_provider_prefix_for_the_api() {
+        assert_eq!(api_model("mistral/ministral-8b-2512"), "ministral-8b-2512");
+        assert_eq!(api_model("openrouter/anthropic/claude-opus-5"), "anthropic/claude-opus-5");
+        assert_eq!(api_model("big-pickle"), "big-pickle");
+    }
+
+    #[test]
+    fn catalog_lists_chat_models_for_available_providers() {
+        let catalog = json!({
+            "mistral": {"models": {
+                "ministral-8b-2512": {"name": "Ministral 3 8B", "tool_call": true,
+                    "modalities": {"output": ["text"]}, "limit": {"context": 262144}},
+                "voxtral-tts": {"name": "Voxtral TTS", "tool_call": false,
+                    "modalities": {"output": ["audio"]}}
+            }},
+            "openai": {"models": {
+                "gpt-4.1": {"name": "GPT-4.1", "tool_call": true,
+                    "modalities": {"output": ["text"]}, "limit": {"context": 1000000}}
+            }}
+        });
+        let list = models_from_catalog(&catalog, &["mistral"]);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].0, "mistral/ministral-8b-2512");
+        assert_eq!(list[0].1, "Ministral 3 8B");
+        assert_eq!(list[0].2, 262144);
+        assert!(models_from_catalog(&catalog, &[]).is_empty());
     }
 }
