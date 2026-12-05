@@ -64,6 +64,11 @@ pub fn tool_rules(harness: &str, mode: &str) -> (ToolRules, &'static str) {
             "Threadrun starts OpenCode so that it asks before every edit, shell command and web fetch; your rules \
              answer. Reads, searches and MCP tools don't ask.",
         ),
+        ("threadrun", _) => (
+            ToolRules::WhenAsked,
+            "The built-in Threadrun harness asks before every tool it runs; your rules answer. Reads and searches are \
+             allowed by default.",
+        ),
         ("gemini", "yolo") => (ToolRules::Off, OFF),
         ("gemini", "autoEdit") => (
             ToolRules::WhenAsked,

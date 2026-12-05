@@ -5640,6 +5640,7 @@ dependencies = [
  "bytes",
  "encoding_rs",
  "futures-core",
+ "futures-util",
  "h2",
  "http",
  "http-body",
@@ -5661,12 +5662,14 @@ dependencies = [
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
+ "tokio-util",
  "tower",
  "tower-http",
  "tower-service",
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wasm-streams",
  "web-sys",
 ]
 
@@ -6875,8 +6878,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "threadrun-cli"
+version = "3.0.0"
+dependencies = [
+ "anyhow",
+ "keyring",
+ "serde",
+ "serde_json",
+ "threadrun-core",
+ "threadrun-runner",
+ "tokio",
+]
+
+[[package]]
 name = "threadrun-core"
-version = "2.9.3"
+version = "3.0.0"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -6889,7 +6905,7 @@ dependencies = [
 
 [[package]]
 name = "threadrun-desktop"
-version = "2.9.3"
+version = "3.0.0"
 dependencies = [
  "bollard",
  "dirs 7.0.0",
@@ -6917,8 +6933,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "threadrun-harness"
+version = "3.0.0"
+dependencies = [
+ "anyhow",
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "threadrun-license-admin"
-version = "2.9.3"
+version = "3.0.0"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -6934,7 +6962,7 @@ dependencies = [
 
 [[package]]
 name = "threadrun-runner"
-version = "2.9.3"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6946,7 +6974,7 @@ dependencies = [
 
 [[package]]
 name = "threadrun-sandboxd"
-version = "2.9.3"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6961,7 +6989,7 @@ dependencies = [
 
 [[package]]
 name = "threadrun-server"
-version = "2.9.3"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7743,6 +7771,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "wasm-streams"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d1ec4f6517c9e11ae630e200b2b65d193279042e28edd4a2cda233e46670bbb"
+dependencies = [
+ "futures-util",
+ "js-sys",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

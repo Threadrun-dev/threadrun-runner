@@ -9,6 +9,7 @@ separate. This is an inventory, not a promise of a release date.
 |---|---|
 | `apps/sandboxd/` | The process inside each sandbox: dials out, clones, runs the ACP harness, checkpoints, commits, pushes. |
 | `crates/runner/` | ACP JSON-RPC client, event mapping, usage/cost parsing, subagent links, browser MCP wiring. |
+| `crates/harness/` | The built-in Rust agent: OpenAI-compatible model calls, built-in tools, MCP clients, ACP server. The default harness; no vendor keys. |
 | `crates/core/` | Wire types, policy checks, security rules, license types. Split the license verifier into a public verifier if the signing keys stay vendor-side. |
 | `deploy/install.sh`, `deploy/probe.sh`, `deploy/uninstall.sh`, `deploy/tidy.sh` | What an operator actually runs on a VPS over SSH. |
 | `docker/Dockerfile` (sandbox, server, toolchain targets) | The exact images and their build inputs. |

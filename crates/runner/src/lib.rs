@@ -23,6 +23,7 @@ pub fn agent_command(harness: &str) -> Option<Vec<String>> {
         "claude-code" => &["claude-agent-acp"],
         "codex" => &["codex-acp"],
         "opencode" => &["opencode", "acp"],
+        "threadrun" => &["threadrun-harness"],
         "gemini" => &["gemini", "--acp"],
         "vibe" => &["vibe-acp"],
         "pi" => &["pi-acp"],

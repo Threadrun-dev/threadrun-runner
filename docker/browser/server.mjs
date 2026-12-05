@@ -10,7 +10,21 @@ import path from "node:path";
 import readline from "node:readline";
 import { randomBytes } from "node:crypto";
 import { mkdir, writeFile, readFile, readdir, unlink } from "node:fs/promises";
-import { chromium } from "playwright";
+// Playwright lives in the optional Browser toolchain. Load it lazily so a runner without that toolchain still gets a
+// live MCP server that explains what to turn on, instead of a closed connection and an "agent exited" thread.
+let chromium = null;
+async function playwright() {
+  if (chromium) return chromium;
+  try {
+    ({ chromium } = await import("playwright"));
+  } catch {
+    throw new Error(
+      "The Browser toolchain isn't installed on this runner. Turn on Browser under Settings → Runners and apply, " +
+        "or ask an admin to install it, then try again.",
+    );
+  }
+  return chromium;
+}
 
 const CHROME = process.env.THREADRUN_BROWSER_CHROME || "";
 const DIR = process.env.THREADRUN_BROWSER_DIR || "/work/.threadrun/browser";
@@ -31,6 +45,10 @@ let lastShot = null;
 let lastAction = null;
 /** What the model saw last, so a repeat snapshot can return only what changed. */
 let lastSnap = { url: null, text: "", elements: new Map() };
+
+// A failed page, a closed socket or a missing browser must never take the MCP server (and the agent's turn) down.
+process.on("unhandledRejection", (e) => console.error(`threadrun browser: ${e?.message || e}`));
+process.on("uncaughtException", (e) => console.error(`threadrun browser: ${e?.message || e}`));
 
 for (const signal of ["SIGTERM", "SIGINT"]) {
   process.on(signal, async () => {
@@ -224,6 +242,7 @@ async function guardRequests(browserContext) {
 }
 
 async function launch() {
+  const chromium = await playwright();
   await mkdir(PROFILE, { recursive: true });
   await mkdir(SHOT_DIR, { recursive: true });
   // The sandbox runs us under Xvfb, so Chromium has a display and looks like a browser a person started: headless
@@ -701,14 +720,26 @@ async function ancestors() {
   return seen;
 }
 
+/// A process's start time in clock ticks, for telling a stale sibling from this one.
+async function startTime(pid) {
+  try {
+    const stat = await readFile(`/proc/${pid}/stat`, "utf8");
+    const end = stat.lastIndexOf(")");
+    return Number(stat.slice(end + 2).split(" ")[19]);
+  } catch {
+    return Infinity;
+  }
+}
+
 async function stopPreviousView() {
   // Old versions did not write a pid file: look for their processes in /proc too. A sandbox has one live view,
   // and leaving a browser MCP or its Chromium behind is what made the next thread see "Connection closed".
   const pids = new Set();
   const skip = await ancestors();
+  const mine = await startTime(process.pid);
   try {
     const pid = Number((await readFile(VIEW_PID, "utf8")).trim());
-    if (Number.isInteger(pid) && pid > 1 && !skip.has(pid)) pids.add(pid);
+    if (Number.isInteger(pid) && pid > 1 && !skip.has(pid) && (await startTime(pid)) < mine) pids.add(pid);
   } catch {}
   try {
     for (const name of await readdir("/proc")) {
@@ -724,7 +755,7 @@ async function stopPreviousView() {
       const isMcp =
         cmd.includes("node") &&
         (cmd.includes("browser-app/server.mjs") || cmd.includes("/opt/toolchains/browser/app/server.mjs"));
-      if (isMcp || cmd.includes(`user-data-dir=${PROFILE}`)) {
+      if ((isMcp || cmd.includes(`user-data-dir=${PROFILE}`)) && (await startTime(pid)) < mine) {
         pids.add(pid);
       }
     }
@@ -862,7 +893,7 @@ async function startView() {
   });
 }
 
-startView();
+startView().catch((e) => console.error(`threadrun browser: view: ${e?.message || e}`));
 
 const rl = readline.createInterface({ input: process.stdin });
 for await (const line of rl) {

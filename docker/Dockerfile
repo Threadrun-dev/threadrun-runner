@@ -34,16 +34,16 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     t=$(cat /target) \
     && gnu=$(case "$TARGETARCH" in arm64) echo aarch64-linux-gnu ;; *) echo x86_64-linux-gnu ;; esac) \
     && if [ "$TARGETARCH" = "$BUILDARCH" ]; then \
-         cargo build --release --target "$t" -p threadrun-sandboxd -p threadrun-runner -p threadrun-server \
+         cargo build --release --target "$t" -p threadrun-sandboxd -p threadrun-runner -p threadrun-harness -p threadrun-server \
            --features threadrun-server/saml; \
        else \
          PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_SYSROOT_DIR=/ \
          PKG_CONFIG_LIBDIR="/usr/lib/$gnu/pkgconfig:/usr/share/pkgconfig" \
          BINDGEN_EXTRA_CLANG_ARGS="--target=$gnu --sysroot=/" \
-         cargo build --release --target "$t" -p threadrun-sandboxd -p threadrun-runner -p threadrun-server \
+         cargo build --release --target "$t" -p threadrun-sandboxd -p threadrun-runner -p threadrun-harness -p threadrun-server \
            --features threadrun-server/saml; \
        fi \
-    && mkdir /out && cp "target/$t/release/threadrun-sandboxd" "target/$t/release/threadrun-trim" "target/$t/release/fake-agent" "target/$t/release/threadrun-server" /out/
+    && mkdir /out && cp "target/$t/release/threadrun-sandboxd" "target/$t/release/threadrun-trim" "target/$t/release/fake-agent" "target/$t/release/threadrun-harness" "target/$t/release/threadrun-server" /out/
 
 FROM node:22-bookworm-slim AS sandbox
 # HARNESSES=1 (default) bakes the real ACP agents: Claude Code (Anthropic's published binary, through its ACP
@@ -79,7 +79,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends git ca-certific
 # Oh My Pi's settings overlay (`omp acp --config`): root-owned, so neither the agent nor a project can re-enable
 # subscription logins.
 COPY docker/omp.yml /etc/threadrun/omp.yml
-COPY --from=build /out/threadrun-sandboxd /out/threadrun-trim /out/fake-agent /usr/local/bin/
+COPY --from=build /out/threadrun-sandboxd /out/threadrun-trim /out/fake-agent /out/threadrun-harness /usr/local/bin/
 # `gh` reads the GitHub login sandboxd keeps on tmpfs, so pull requests work and a refreshed login applies at once.
 RUN printf '#!/bin/sh\nf=/tmp/threadrun/gh-token\n[ -z "$GH_TOKEN" ] && [ -r "$f" ] && GH_TOKEN=$(cat "$f") && export GH_TOKEN\nexec /usr/bin/gh "$@"\n' \
     > /usr/local/bin/gh && chmod 755 /usr/local/bin/gh

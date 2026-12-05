@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["apps/sandboxd", "crates/core", "crates/runner"]
+members = ["apps/sandboxd", "crates/core", "crates/runner", "crates/harness"]
 
 [workspace.package]
-version = "2.9.3"
+version = "3.0.0"
 edition = "2024"
 license = "Apache-2.0"
 publish = false

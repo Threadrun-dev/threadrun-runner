@@ -149,6 +149,7 @@ async fn startup_failure_and_agent_command() {
 
     assert_eq!(agent_command("codex").unwrap(), ["codex-acp"]);
     assert_eq!(agent_command("opencode").unwrap(), ["opencode", "acp"]);
+    assert_eq!(agent_command("threadrun").unwrap(), ["threadrun-harness"]);
     assert_eq!(agent_command("gemini").unwrap(), ["gemini", "--acp"]);
     assert_eq!(agent_command("vibe").unwrap(), ["vibe-acp"]);
     assert_eq!(agent_command("pi").unwrap(), ["pi-acp"]);
