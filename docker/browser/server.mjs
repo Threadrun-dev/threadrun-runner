@@ -9,7 +9,7 @@ import net from "node:net";
 import path from "node:path";
 import readline from "node:readline";
 import { randomBytes } from "node:crypto";
-import { mkdir, writeFile, readdir, unlink } from "node:fs/promises";
+import { mkdir, writeFile, readFile, readdir, unlink } from "node:fs/promises";
 import { chromium } from "playwright";
 
 const CHROME = process.env.THREADRUN_BROWSER_CHROME || "";
@@ -19,6 +19,7 @@ const VIEW = process.env.THREADRUN_BROWSER_BIND || "0.0.0.0:6080";
 const VIEWPORT = { width: 1280, height: 800 };
 const SHOT_DIR = path.join(DIR, "shots");
 const PROFILE = path.join(DIR, "profile");
+const VIEW_PID = path.join(DIR, "view.pid");
 // The view's own requests carry this, so a page in the browser can't drive the view from another origin.
 const VIEW_TOKEN = randomBytes(16).toString("hex");
 
@@ -30,6 +31,18 @@ let lastShot = null;
 let lastAction = null;
 /** What the model saw last, so a repeat snapshot can return only what changed. */
 let lastSnap = { url: null, text: "", elements: new Map() };
+
+for (const signal of ["SIGTERM", "SIGINT"]) {
+  process.on(signal, async () => {
+    try {
+      await context?.close();
+    } catch {}
+    try {
+      unlink(VIEW_PID).catch(() => {});
+    } catch {}
+    process.exit(0);
+  });
+}
 
 const say = (...parts) => parts.filter(Boolean).join("\n");
 
@@ -664,7 +677,83 @@ function readBody(req) {
   });
 }
 
-function startView() {
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/// A sandbox can be reused before an older MCP child has exited; it would keep port 6080 and make this one
+/// crash (the agent then sees "Connection closed"). Stop the browser MCP recorded for this workspace first.
+/// This process and the shells that launched it. `xvfb-run` is its parent and its command line names the script,
+/// so without this it would kill its own display helper.
+async function ancestors() {
+  const seen = new Set([process.pid]);
+  let pid = process.pid;
+  for (let i = 0; i < 8; i++) {
+    try {
+      const stat = await readFile(`/proc/${pid}/stat`, "utf8");
+      const end = stat.lastIndexOf(")");
+      const ppid = Number(stat.slice(end + 2).split(" ")[1]);
+      if (!Number.isInteger(ppid) || ppid <= 1 || seen.has(ppid)) break;
+      seen.add(ppid);
+      pid = ppid;
+    } catch {
+      break;
+    }
+  }
+  return seen;
+}
+
+async function stopPreviousView() {
+  // Old versions did not write a pid file: look for their processes in /proc too. A sandbox has one live view,
+  // and leaving a browser MCP or its Chromium behind is what made the next thread see "Connection closed".
+  const pids = new Set();
+  const skip = await ancestors();
+  try {
+    const pid = Number((await readFile(VIEW_PID, "utf8")).trim());
+    if (Number.isInteger(pid) && pid > 1 && !skip.has(pid)) pids.add(pid);
+  } catch {}
+  try {
+    for (const name of await readdir("/proc")) {
+      if (!/^\d+$/.test(name)) continue;
+      const pid = Number(name);
+      if (pid <= 1 || skip.has(pid)) continue;
+      let cmd = "";
+      try {
+        cmd = await readFile(`/proc/${pid}/cmdline`, "utf8");
+      } catch {
+        continue;
+      }
+      const isMcp =
+        cmd.includes("node") &&
+        (cmd.includes("browser-app/server.mjs") || cmd.includes("/opt/toolchains/browser/app/server.mjs"));
+      if (isMcp || cmd.includes(`user-data-dir=${PROFILE}`)) {
+        pids.add(pid);
+      }
+    }
+  } catch {}
+  for (const pid of pids) {
+    try {
+      process.kill(pid, "SIGTERM");
+    } catch {}
+  }
+  for (let i = 0; i < 20 && pids.size; i++) {
+    for (const pid of [...pids]) {
+      try {
+        process.kill(pid, 0);
+      } catch {
+        pids.delete(pid);
+      }
+    }
+    if (pids.size) await sleep(50);
+  }
+  for (const pid of pids) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {}
+  }
+  await sleep(100);
+}
+
+async function startView() {
+  await stopPreviousView();
   const [host, port] = VIEW.split(":");
   const server = http.createServer(async (req, res) => {
     try {
@@ -764,7 +853,13 @@ function startView() {
       res.end(String(e?.message || e));
     }
   });
-  server.listen(Number(port) || 6080, host || "0.0.0.0");
+  server.on("error", (e) => {
+    // Keep the MCP connection alive: the tools still work; only the live view is unavailable.
+    console.error(`threadrun browser view: ${e.code || "error"} ${e.message || e}`);
+  });
+  server.listen(Number(port) || 6080, host || "0.0.0.0", () => {
+    writeFile(VIEW_PID, String(process.pid)).catch(() => {});
+  });
 }
 
 startView();
