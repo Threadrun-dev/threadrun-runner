@@ -13,6 +13,12 @@
       "intro": "The daily operating rhythm of a store: catalogues, checkout, returns, promotions and inventory."
     },
     {
+      "id": "shopify",
+      "name": "Shopify & Commerce Apps",
+      "glyph": "g13",
+      "intro": "The work Shopify agencies sell: custom apps, API upkeep, Flow automation, checkout Functions, integrations and theme performance, with a person approving every install and publish."
+    },
+    {
       "id": "marketing",
       "name": "Marketing & Creative",
       "glyph": "g3",
@@ -241,6 +247,90 @@
       "guardrail": "No publication; no invented specifications",
       "tools": "Product feed, brand guide, files",
       "sell": "Per catalogue"
+    },
+    {
+      "id": "shopify-app-builder",
+      "name": "Shopify App Builder",
+      "industry": "Shopify & Commerce Apps",
+      "industry_id": "shopify",
+      "glyph": "g13",
+      "tagline": "Scaffold the app, stop before the install.",
+      "brief": "Scaffold a Shopify app from the client's requirements: OAuth, app proxy, webhooks and the first admin screen, with tests and a deployment plan. Stop before installing it on a live store.",
+      "trigger": "On a new app brief or a signed scope",
+      "output": "A reviewable app repository and a deployment plan",
+      "guardrail": "No install, deploy or charge without a person's approval",
+      "tools": "Repository, Shopify CLI, shell, tests",
+      "sell": "Per app build or project fee"
+    },
+    {
+      "id": "app-maintainer",
+      "name": "App Maintainer",
+      "industry": "Shopify & Commerce Apps",
+      "industry_id": "shopify",
+      "glyph": "g13",
+      "tagline": "Keep the app on the current API.",
+      "brief": "Track Shopify API version changes and deprecations, update the app's calls, run the test suite and prepare a pull request with the changelog entry. Leave the release to a person.",
+      "trigger": "On a new API version or a deprecation notice",
+      "output": "A pull request with the upgrade and test evidence",
+      "guardrail": "No release or app-store submission",
+      "tools": "Repository, Shopify API changelog, shell, tests",
+      "sell": "Monthly maintenance retainer"
+    },
+    {
+      "id": "flow-automator",
+      "name": "Flow Automator",
+      "industry": "Shopify & Commerce Apps",
+      "industry_id": "shopify",
+      "glyph": "g13",
+      "tagline": "Build the automation, keep the switch.",
+      "brief": "Design and test Shopify Flow workflows from the client's process, using the provided triggers, conditions and actions, and document what each one changes. Publishing stays with a person.",
+      "trigger": "On a new automation request or a monthly review",
+      "output": "A tested Flow workflow and a one-page runbook",
+      "guardrail": "No workflow published live without approval",
+      "tools": "Shopify admin, Flow docs, test store, files",
+      "sell": "Per workflow or monthly retainer"
+    },
+    {
+      "id": "functions-engineer",
+      "name": "Functions Engineer",
+      "industry": "Shopify & Commerce Apps",
+      "industry_id": "shopify",
+      "glyph": "g13",
+      "tagline": "Checkout logic with a tested boundary.",
+      "brief": "Write and test a Shopify Function for checkout or cart rules, cover the edge cases with fixtures and prepare the extension for review. Do not deploy it to a live store.",
+      "trigger": "On a checkout rule change or a new Function request",
+      "output": "A Function extension with tests and a rollout note",
+      "guardrail": "No deploy or publish; a merchant approves the rule",
+      "tools": "Repository, Shopify CLI, Function tests, shell",
+      "sell": "Per Function or project fee"
+    },
+    {
+      "id": "integration-engineer",
+      "name": "Integration Engineer",
+      "industry": "Shopify & Commerce Apps",
+      "industry_id": "shopify",
+      "glyph": "g13",
+      "tagline": "Connect the stack, prove the data.",
+      "brief": "Build and test an ERP, CRM or 3PL integration against the provider's API, reconcile a sample of records and document the retry and failure paths. Credentials and go-live stay with a person.",
+      "trigger": "On a new integration or a sync failure",
+      "output": "An integration with tests, sample reconciliation and a runbook",
+      "guardrail": "No production credentials; approval before go-live",
+      "tools": "Repository, provider APIs, shell, test fixtures",
+      "sell": "Per integration or monthly retainer"
+    },
+    {
+      "id": "theme-speed-engineer",
+      "name": "Theme & Speed Engineer",
+      "industry": "Shopify & Commerce Apps",
+      "industry_id": "shopify",
+      "glyph": "g13",
+      "tagline": "Faster pages, no lost features.",
+      "brief": "Profile a Shopify theme, find the scripts and images slowing the storefront, and prepare changes that keep the design and features intact. Stage the work for review.",
+      "trigger": "Monthly schedule or a speed audit request",
+      "output": "A branch of performance fixes and a before-and-after report",
+      "guardrail": "No theme publish; a person reviews the diff",
+      "tools": "Repository, Lighthouse, browser, image tools",
+      "sell": "Per audit or monthly retainer"
     },
     {
       "id": "campaign-analyst",

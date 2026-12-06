@@ -1,4 +1,4 @@
-//! The teammate template library: 72 starting briefs across 12 industries, shared by the desktop app and the web
+//! The teammate template library: 78 starting briefs across 13 industries, shared by the desktop app and the web
 //! app. The JSON is the plain data the apps render; a teammate the agency saves is a loop plus the client and
 //! template metadata in [`Teammate`].
 use serde::Deserialize;
@@ -58,10 +58,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_catalog_has_72_templates_in_12_industries() {
+    fn the_catalog_has_78_templates_in_13_industries() {
         let c = catalog();
-        assert_eq!(c.industries.len(), 12);
-        assert_eq!(c.templates.len(), 72);
+        assert_eq!(c.industries.len(), 13);
+        assert_eq!(c.templates.len(), 78);
         for t in &c.templates {
             assert!(!t.name.is_empty() && !t.brief.is_empty() && !t.output.is_empty());
             assert!(c.industries.iter().any(|i| i.id == t.industry_id), "{} has no industry", t.id);
