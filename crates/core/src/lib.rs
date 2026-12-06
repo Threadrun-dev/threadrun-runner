@@ -4,6 +4,7 @@ pub mod capacity;
 pub mod changes;
 pub mod license;
 pub mod security;
+pub mod teammates;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 pub const VERSION: u16 = 1;
@@ -471,6 +472,17 @@ pub enum Cmd {
         metadata: String,
         entity_id: String,
     },
+    /// The saved teammate metadata; answered with `Msg::Teammates`.
+    Teammates,
+    /// Save or update a teammate and the loop that runs it. The loop's id is the teammate's id.
+    SaveTeammate {
+        spec: Loop,
+        teammate: Teammate,
+    },
+    /// Delete a teammate and its loop, runs, sandboxes and history.
+    DeleteTeammate {
+        id: Id,
+    },
 }
 
 /// One stage of a [`Cmd::MergeStages`]: its own commit and whether its changes go into the merge.
@@ -524,6 +536,18 @@ pub struct Profile {
     pub files: Vec<(String, Vec<u8>)>,
     /// ACP `mcpServers` as JSON (an array); empty = none.
     pub mcp: String,
+}
+
+/// An agency teammate saved on a runner: the client-facing metadata around a loop. The loop holds the brief,
+/// factory, trigger, project and budget; the metadata says who it is for and which template it came from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Teammate {
+    /// The loop's id; the loop is the runnable part.
+    pub id: Id,
+    pub client: String,
+    pub industry: String,
+    pub template: String,
+    pub created_ms: u64,
 }
 
 /// Control plane → client.
@@ -670,6 +694,8 @@ pub enum Msg {
     /// The runner's SAML 2.0 sign-in setup; the reply to `Cmd::Saml` and `Cmd::SetSaml`. The metadata XML is never
     /// sent back to the app.
     Saml(SamlSettings),
+    /// Every teammate saved on this runner, newest first; the reply to `Cmd::Teammates` and after a save or delete.
+    Teammates(Vec<Teammate>),
 }
 
 /// A durable fact an agent remembered, as the Memory page shows it: plaintext, with where it came from.
