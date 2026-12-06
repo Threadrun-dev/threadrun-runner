@@ -1081,6 +1081,10 @@ async fn stream(app: &App) -> Result<(String, Vec<ToolCall>, (u64, u64))> {
     if let Some(key) = key {
         request = request.bearer_auth(key);
     }
+    // OpenCode Go routes by session; without this header its gateway rejects the request with 400.
+    if base.contains("opencode.ai") {
+        request = request.header("x-opencode-session", format!("ses_{}", app.session_id.lock().await));
+    }
     let response = request.send().await.with_context(|| format!("calling {url}"))?;
     let status = response.status();
     if !status.is_success() {

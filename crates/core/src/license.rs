@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 
 /// What an enterprise license can switch on, in `Claims::features`. Keep the order: the License Administrator
 /// and the runner both list these.
-pub const FEATURES: [&str; 5] = ["saml", "scim", "siem", "compliance", "desktop_egress"];
+pub const FEATURES: [&str; 6] = ["saml", "scim", "siem", "compliance", "desktop_egress", "client_reports"];
 
 /// A key's id: the first 16 hex characters of its public key's SHA-256, a routing hint never a trust decision.
 pub fn kid(public: &VerifyingKey) -> String {
