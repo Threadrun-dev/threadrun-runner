@@ -3,7 +3,7 @@ resolver = "3"
 members = ["apps/sandboxd", "crates/core", "crates/runner", "crates/harness"]
 
 [workspace.package]
-version = "3.3.0"
+version = "3.3.1"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
