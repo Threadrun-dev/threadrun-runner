@@ -2019,6 +2019,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs2"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9564fc758e15025b46aa6643b1b77d047d1a56a1aea6e01002ac0c7026876213"
+dependencies = [
+ "libc",
+ "winapi",
+]
+
+[[package]]
 name = "fs_extra"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6879,7 +6889,7 @@ dependencies = [
 
 [[package]]
 name = "threadrun-cli"
-version = "3.3.1"
+version = "3.4.0"
 dependencies = [
  "anyhow",
  "dirs 7.0.0",
@@ -6893,7 +6903,7 @@ dependencies = [
 
 [[package]]
 name = "threadrun-core"
-version = "3.3.1"
+version = "3.4.0"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -6906,7 +6916,7 @@ dependencies = [
 
 [[package]]
 name = "threadrun-desktop"
-version = "3.3.1"
+version = "3.4.0"
 dependencies = [
  "bollard",
  "dirs 7.0.0",
@@ -6935,7 +6945,7 @@ dependencies = [
 
 [[package]]
 name = "threadrun-harness"
-version = "3.3.1"
+version = "3.4.0"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -6947,7 +6957,7 @@ dependencies = [
 
 [[package]]
 name = "threadrun-license-admin"
-version = "3.3.1"
+version = "3.4.0"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -6963,7 +6973,7 @@ dependencies = [
 
 [[package]]
 name = "threadrun-runner"
-version = "3.3.1"
+version = "3.4.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6975,7 +6985,7 @@ dependencies = [
 
 [[package]]
 name = "threadrun-sandboxd"
-version = "3.3.1"
+version = "3.4.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6990,7 +7000,7 @@ dependencies = [
 
 [[package]]
 name = "threadrun-server"
-version = "3.3.1"
+version = "3.4.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7004,6 +7014,7 @@ dependencies = [
  "croner",
  "ed25519-dalek",
  "flate2",
+ "fs2",
  "futures-util",
  "hex",
  "jsonwebtoken",
