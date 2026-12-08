@@ -13,7 +13,7 @@ pub const VERSION: u16 = 1;
 /// stage's skills once per stage, so a run with a few large skills is tens of megabytes: the default 16 MiB
 /// silently killed the connection mid-command. Both ends refuse more, and the desktop says why instead of
 /// dropping the command.
-pub const MAX_WIRE: usize = 64 << 20;
+pub const MAX_WIRE: usize = 128 << 20;
 
 /// The key an MCP client uses for a runner: derived from its token, so it is the same after restarts and never
 /// grants the token's admin rights. Only the runner's MCP tools accept it.
