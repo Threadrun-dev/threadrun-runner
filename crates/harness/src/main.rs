@@ -973,15 +973,27 @@ async fn turn(app: &App) -> Result<TurnUsage> {
             break;
         }
         rounds += 1;
-        anyhow::ensure!(rounds <= MAX_ROUNDS, "the model made too many tool calls in one turn");
+        // The last round is answered without tools, so a turn that spent its rounds on tool calls ends with the
+        // model's summary instead of an error that threw the work away.
+        let wrap_up = rounds > MAX_ROUNDS;
         compact(app).await;
         input += estimate_tokens(&app.history.lock().await);
-        let (content, tools, usage) = stream(app).await?;
+        let (content, tools, usage) = stream(app, !wrap_up).await?;
         output += estimate_tokens(&[json!({"role": "assistant", "content": content})]);
         // The provider's token count is more accurate than the estimate when it sends one.
         input = input.max(usage.0);
         if !content.trim().is_empty() {
             app.history.lock().await.push(json!({"role": "assistant", "content": content}));
+        }
+        if wrap_up {
+            // The wrap-up round is the turn's last, whatever the model returned.
+            let said = if content.trim().is_empty() {
+                "This turn used its tool calls and the model gave no summary."
+            } else {
+                "This turn used its tool calls; the answer above is where it stopped."
+            };
+            app.text(format!("{said} Send another message to carry on.")).await;
+            break;
         }
         if tools.is_empty() {
             if content.trim().is_empty() {
@@ -1057,21 +1069,28 @@ struct Streamed {
     tools: Vec<ToolCall>,
 }
 
-/// Streams one completion. `usage` is `(prompt + completion tokens, context size)`.
-async fn stream(app: &App) -> Result<(String, Vec<ToolCall>, (u64, u64))> {
+/// The tools to offer and the choice to send: none at all on a wrap-up round, so the model answers in words.
+fn tool_payload(allow_tools: bool, specs: Value) -> (Value, &'static str) {
+    if allow_tools { (specs, "auto") } else { (Value::Array(vec![]), "none") }
+}
+
+/// Streams one completion. `usage` is `(prompt + completion tokens, context size)`. Without `tools` the model can
+/// only answer, which is how a turn that ran out of rounds still tells the person what it did.
+async fn stream(app: &App, allow_tools: bool) -> Result<(String, Vec<ToolCall>, (u64, u64))> {
     let model = app.model.lock().await.clone();
     let mut messages = Vec::with_capacity(2);
     messages.push(json!({"role": "system", "content": system_prompt(&app.cwd)}));
     messages.extend(app.history.lock().await.iter().cloned());
-    let mut tools = tool_specs();
-    if let Some(list) = tools.as_array_mut() {
+    let mut specs = tool_specs();
+    if let Some(list) = specs.as_array_mut() {
         list.extend(app.mcp_specs().await);
     }
+    let (specs, choice) = tool_payload(allow_tools, specs);
     let body = json!({
         "model": api_model(&model),
         "messages": messages,
-        "tools": tools,
-        "tool_choice": "auto",
+        "tools": specs,
+        "tool_choice": choice,
         "stream": true,
         "stream_options": {"include_usage": true},
     });
@@ -1471,6 +1490,18 @@ mod tests {
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].name, "read_file");
         assert_eq!(calls[1].id, "call_2");
+    }
+
+    #[test]
+    fn a_wrap_up_round_offers_no_tools() {
+        let specs = tool_specs();
+        let (tools, choice) = tool_payload(true, specs.clone());
+        assert_eq!(choice, "auto");
+        assert!(!tools.as_array().unwrap().is_empty());
+        // The turn's last round can only answer, so the model summarises instead of calling another tool.
+        let (tools, choice) = tool_payload(false, specs);
+        assert_eq!(choice, "none");
+        assert!(tools.as_array().unwrap().is_empty());
     }
 
     #[test]
