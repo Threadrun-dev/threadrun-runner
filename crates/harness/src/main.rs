@@ -904,6 +904,11 @@ async fn handle(app: &App, msg: Value) {
         }
         "session/prompt" => {
             let text = prompt_text(&params["prompt"]);
+            if text.trim() == "/compact" {
+                compact(app, true).await;
+                app.reply(&id, json!({"stopReason": "end_turn"})).await;
+                return;
+            }
             // The user message goes in before the spawned turn reads it, so the two never race.
             app.history.lock().await.push(json!({"role": "user", "content": text}));
             let app = app.clone();
@@ -976,7 +981,7 @@ async fn turn(app: &App) -> Result<TurnUsage> {
         // The last round is answered without tools, so a turn that spent its rounds on tool calls ends with the
         // model's summary instead of an error that threw the work away.
         let wrap_up = rounds > MAX_ROUNDS;
-        compact(app).await;
+        compact(app, false).await;
         input += estimate_tokens(&app.history.lock().await);
         let (content, tools, usage) = stream(app, !wrap_up).await?;
         output += estimate_tokens(&[json!({"role": "assistant", "content": content})]);
@@ -1029,25 +1034,34 @@ async fn turn(app: &App) -> Result<TurnUsage> {
 }
 
 /// Keep the conversation inside the model's window: keep the recent turns, drop the middle, and tell the runner.
-async fn compact(app: &App) {
+/// `force` runs on `/compact` even below the harness's own safety threshold.
+async fn compact(app: &App, force: bool) {
     let model = app.model.lock().await.clone();
     let size = app.context(&model).await;
     let (used, trimmed) = {
         let mut history = app.history.lock().await;
         let used = estimate_tokens(&history);
-        if used < (size as f64 * 0.82) as u64 || history.len() <= 24 {
+        if !force && (used < (size as f64 * 0.82) as u64 || history.len() <= 24) {
             return;
         }
-        let keep = 24;
-        let excess = history.len() - keep;
-        history.drain(..excess);
-        (estimate_tokens(&history), true)
+        if history.len() <= 24 {
+            (used, false)
+        } else {
+            let keep = 24;
+            let excess = history.len() - keep;
+            history.drain(..excess);
+            (estimate_tokens(&history), true)
+        }
     };
+    app.update(json!({"sessionUpdate": "compaction_update", "compactionId": "c1", "status": "in_progress",
+        "progress": 0, "compaction_total": 1, "compaction_done": 0}))
+        .await;
     if trimmed {
-        app.update(json!({"sessionUpdate": "compaction_update", "compactionId": "c1", "status": "in_progress"})).await;
-        app.update(json!({"sessionUpdate": "compaction_update", "compactionId": "c1", "status": "completed"})).await;
         app.update(json!({"sessionUpdate": "usage_update", "used": used, "size": size})).await;
     }
+    app.update(json!({"sessionUpdate": "compaction_update", "compactionId": "c1", "status": "completed",
+        "progress": 100}))
+        .await;
 }
 
 fn estimate_tokens(history: &[Value]) -> u64 {

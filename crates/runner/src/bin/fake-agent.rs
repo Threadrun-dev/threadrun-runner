@@ -109,8 +109,9 @@ fn main() {
                     std::process::exit(1);
                 }
                 if text == "/compact" {
-                    for status in ["in_progress", "completed"] {
-                        update(json!({"sessionUpdate": "compaction_update", "compactionId": "c1", "status": status}));
+                    for (status, progress) in [("in_progress", 0), ("completed", 100)] {
+                        update(json!({"sessionUpdate": "compaction_update", "compactionId": "c1", "status": status,
+                        "progress": progress}));
                     }
                     reply(json!({"stopReason": "end_turn"}));
                     continue;

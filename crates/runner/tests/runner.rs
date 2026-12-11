@@ -175,6 +175,10 @@ async fn context_fill_survives_missing_reports_until_compaction() {
     assert_eq!(fills("nousage").await.0, [50000], "a report of 0 used tokens keeps the last fill");
     let (after, kinds) = fills("/compact").await;
     assert!(
+        kinds.contains(&Kind::Compacting { id: "c1".into(), progress: Some(0) }),
+        "the harness's progress reaches the UI: {kinds:?}"
+    );
+    assert!(
         kinds.contains(&Kind::Compacted("Context compacted: the conversation so far was summarized".into())),
         "{kinds:?}"
     );

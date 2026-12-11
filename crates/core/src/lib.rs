@@ -483,6 +483,17 @@ pub enum Cmd {
     DeleteTeammate {
         id: Id,
     },
+    /// The long-term facts a teammate's runs share; answered with `Msg::TeammateMemories`.
+    TeammateMemories {
+        teammate: Id,
+    },
+    /// The runner's automatic context compaction setting; answered with `Msg::AutoCompact`.
+    AutoCompact,
+    /// Admin only: set automatic context compaction. `percent` is the context fill that triggers it (5–95).
+    SetAutoCompact {
+        enabled: bool,
+        percent: u8,
+    },
 }
 
 /// One stage of a [`Cmd::MergeStages`]: its own commit and whether its changes go into the merge.
@@ -696,6 +707,28 @@ pub enum Msg {
     Saml(SamlSettings),
     /// Every teammate saved on this runner, newest first; the reply to `Cmd::Teammates` and after a save or delete.
     Teammates(Vec<Teammate>),
+    /// The facts a teammate's runs remember, shared across its runs.
+    TeammateMemories {
+        teammate: Id,
+        facts: Vec<MemoryFact>,
+    },
+    /// The runner's automatic context compaction setting.
+    AutoCompact(AutoCompact),
+}
+
+/// Automatic context compaction: after a turn fills the context to `percent`, the runner asks the harness to
+/// summarize the conversation. On by default at 40%: long-context models keep their quality below that fill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutoCompact {
+    pub enabled: bool,
+    /// Context fill (percent of the window) that triggers compaction.
+    pub percent: u8,
+}
+
+impl Default for AutoCompact {
+    fn default() -> Self {
+        Self { enabled: true, percent: 40 }
+    }
 }
 
 /// A durable fact an agent remembered, as the Memory page shows it: plaintext, with where it came from.
@@ -1393,6 +1426,11 @@ pub enum Kind {
         call: String,
         mime: String,
         data: Vec<u8>,
+    },
+    /// The harness is summarizing the conversation to free context. `progress` is 0–100 when it reports one.
+    Compacting {
+        id: String,
+        progress: Option<u8>,
     },
 }
 

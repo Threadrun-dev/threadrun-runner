@@ -571,6 +571,18 @@ fn child_meta(meta: &Value) -> Option<(String, String)> {
 
 /// A tool call that starts a subagent: Claude Code's Task (`subagent_type`), OpenCode's subagent (`description` and
 /// `prompt`, reported as kind `think`).
+/// A harness's compaction progress, 0–100: `progress`/`percent` (0–1 or 0–100), or `completed`/`total`.
+fn compaction_progress(u: &Value) -> Option<u8> {
+    let number = |v: &Value| v.as_f64().or_else(|| v.as_u64().map(|n| n as f64));
+    if let Some(p) = number(&u["progress"]).or_else(|| number(&u["percent"])).or_else(|| number(&u["percentage"])) {
+        let p = if p <= 1.0 { p * 100.0 } else { p };
+        return Some(p.round().clamp(0.0, 100.0) as u8);
+    }
+    let done = number(&u["completed"])?;
+    let total = number(&u["total"]).filter(|t| *t > 0.0)?;
+    Some(((done / total) * 100.0).round().clamp(0.0, 100.0) as u8)
+}
+
 fn is_subagent(kind: &str, input: Option<&Value>) -> bool {
     input.is_some_and(|i| {
         i.get("subagent_type").is_some() || (i.get("description").is_some() && i.get("prompt").is_some())
@@ -800,6 +812,10 @@ impl Inner {
                     Some(Kind::Compacted("Context compacted: the conversation so far was summarized".into()))
                 }
                 Some("failed") => Some(Kind::Compacted("Context compaction failed".into())),
+                Some("started" | "in_progress" | "running") => Some(Kind::Compacting {
+                    id: u["compactionId"].as_str().unwrap_or("compaction").into(),
+                    progress: compaction_progress(u),
+                }),
                 _ => None,
             },
             Some("usage_update") => {
