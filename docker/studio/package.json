@@ -1,0 +1,29 @@
+{
+  "name": "threadrun-studio",
+  "version": "3.9.0",
+  "private": true,
+  "description": "Threadrun's studio MCP server: documents, slides, spreadsheets, data, diagrams, design, motion, games, audio and video.",
+  "type": "module",
+  "main": "server.mjs",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "alasql": "4.23.5",
+    "docx": "9.16.2",
+    "exceljs": "4.4.0",
+    "gifenc": "1.0.3",
+    "marked": "18.4.1",
+    "mermaid": "11.17.2",
+    "pptxgenjs": "4.0.1",
+    "three": "0.187.0"
+  },
+  "optionalDependencies": {
+    "@duckdb/node-api": "^1.4.1",
+    "duckdb": "^1.4.1"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

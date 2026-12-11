@@ -179,6 +179,27 @@ RUN printf 'PLAYWRIGHT_BROWSERS_PATH=/opt/toolchains/browser/browsers\nNODE_PATH
     && /opt/toolchain/app/node_modules/.bin/playwright --version > /opt/toolchain/.version
 ENTRYPOINT []
 
+# The optional studio toolchain: documents, slides, spreadsheets, data, diagrams, design, motion, games, audio and
+# video. Its renderers are all pure Node, so the image is npm dependencies and the server; Chromium's runtime comes
+# from the sandbox image and the browser itself from the browser toolchain, which the studio needs for its renders.
+FROM node:22-bookworm-slim AS toolchain-studio
+ENV NODE_PATH=/opt/toolchain/app/node_modules
+# ffmpeg is the Debian binary, spawned as a subprocess, never linked: the studio keeps its licence clean. The fonts
+# give Chromium's PDF and PNG renders a consistent typeface instead of whatever the slim base happens to carry.
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates ffmpeg fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /opt/toolchain/app
+COPY docker/studio/server.mjs docker/studio/package.json docker/studio/package-lock.json /opt/toolchain/app/
+COPY docker/studio/lib/ /opt/toolchain/app/lib/
+RUN cd /opt/toolchain/app \
+    && npm ci --no-audit --no-fund --omit=dev --omit=optional \
+    && npm cache clean --force \
+    && node --input-type=module -e "await import('./lib/util.mjs'); await import('./lib/docs.mjs'); await import('./lib/sheets.mjs'); await import('./lib/slides.mjs'); await import('./lib/board.mjs'); await import('./lib/design.mjs'); await import('./lib/motion.mjs'); await import('./lib/game.mjs'); await import('./lib/audio.mjs'); await import('./lib/video.mjs'); console.log('modules ok')" \
+    && printf 'NODE_PATH=/opt/toolchains/studio/app/node_modules\nTHREADRUN_STUDIO_DIR=/work/.threadrun/studio\nTHREADRUN_FFMPEG=/usr/bin/ffmpeg\n' \
+      > /opt/toolchain/env \
+    && ffmpeg -version 2>/dev/null | head -1 > /opt/toolchain/.version
+ENTRYPOINT []
+
 FROM debian:bookworm-slim AS server
 # git computes diffs for threads whose sandboxes predate stored diffs. The xmlsec stack is SAML's runtime, linked
 # into the server; it stays idle until an Enterprise license has `saml`.
