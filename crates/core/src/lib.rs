@@ -3,6 +3,7 @@
 pub mod capacity;
 pub mod changes;
 pub mod license;
+pub mod local_models;
 pub mod security;
 pub mod teammates;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -494,6 +495,24 @@ pub enum Cmd {
         enabled: bool,
         percent: u8,
     },
+    /// The runner's local open-weight models, what fits this machine now, and what is installed; answered with
+    /// `Msg::LocalModels`.
+    LocalModels,
+    /// Admin: download a local model so threads can use it. Refused when it would leave the machine without room.
+    ProvisionModel {
+        id: String,
+    },
+    /// Admin: delete a downloaded local model and free its disk.
+    RemoveModel {
+        id: String,
+    },
+    /// Whether this runner is connected to an OpenConnector account; answered with `Msg::OpenConnector`.
+    OpenConnector,
+    /// Admin: connect this runner to an OpenConnector account, or disconnect it with `None`. The key is sealed at
+    /// rest and only ever used to start the account's tools in a thread.
+    SetOpenConnector {
+        key: Option<String>,
+    },
 }
 
 /// One stage of a [`Cmd::MergeStages`]: its own commit and whether its changes go into the merge.
@@ -714,6 +733,19 @@ pub enum Msg {
     },
     /// The runner's automatic context compaction setting.
     AutoCompact(AutoCompact),
+    /// The runner's local open-weight models; the reply to `Cmd::LocalModels`, and repeated after a provision or
+    /// remove. `endpoint` is the OpenAI-compatible address the sandboxes use, when the model host is up.
+    LocalModels {
+        total_mb: u64,
+        free_mb: u64,
+        installed: Vec<String>,
+        endpoint: Option<String>,
+        offers: Vec<crate::local_models::Fit>,
+    },
+    /// Whether an OpenConnector account is connected to this runner.
+    OpenConnector {
+        connected: bool,
+    },
 }
 
 /// Automatic context compaction: after a turn fills the context to `percent`, the runner asks the harness to

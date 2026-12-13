@@ -34,6 +34,9 @@ services:
       # Stopped this long: the workspace is archived and the container, network and volume are removed.
       THREADRUN_ARCHIVE_SECS: ${THREADRUN_ARCHIVE_SECS:-3600}
       THREADRUN_TURN_TIMEOUT_SECS: ${THREADRUN_TURN_TIMEOUT_SECS:-900}
+      # Local open-weight models: the e2e job points these at a stub so the picker and the claim path are exercised.
+      THREADRUN_OLLAMA_URL: ${THREADRUN_OLLAMA_URL:-}
+      THREADRUN_MODELS_URL: ${THREADRUN_MODELS_URL:-}
       THREADRUN_ENV_PASSTHROUGH: ANTHROPIC_API_KEY,OPENAI_API_KEY,GEMINI_API_KEY,OPENROUTER_API_KEY
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}

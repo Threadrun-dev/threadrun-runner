@@ -540,8 +540,15 @@ fn route(model: &str) -> (String, Option<String>) {
 /// their own slash). A custom base URL and a bare id are sent unchanged.
 fn api_model(model: &str) -> String {
     let overridden = std::env::var("THREADRUN_HARNESS_BASE_URL").ok().is_some_and(|v| !v.trim().is_empty());
-    if !overridden
-        && let Some((id, rest)) = model.split_once('/')
+    api_model_for(model, overridden)
+}
+
+/// A local model's picker value is `local/<tag>`; the hosted endpoint at the custom base URL expects the tag.
+fn api_model_for(model: &str, overridden: bool) -> String {
+    if overridden {
+        return model.strip_prefix("local/").unwrap_or(model).to_string();
+    }
+    if let Some((id, rest)) = model.split_once('/')
         && provider_of(id).is_some()
     {
         return rest.to_string();
@@ -1528,6 +1535,13 @@ mod tests {
     fn clip_stays_on_a_char_boundary() {
         let s = clip("é".repeat(10), 5);
         assert!(s.starts_with('é'));
+    }
+
+    #[test]
+    fn a_local_model_is_sent_by_its_ollama_tag() {
+        assert_eq!(api_model_for("local/qwen3:4b", true), "qwen3:4b");
+        assert_eq!(api_model_for("qwen3:4b", true), "qwen3:4b", "a bare id is unchanged");
+        assert_eq!(api_model_for("openai/gpt-5", false), "gpt-5");
     }
 
     #[test]
