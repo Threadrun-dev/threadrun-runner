@@ -18,9 +18,12 @@ services:
 
   # The shared open-weight model host. Idle until a model is downloaded; one model loaded at a time so a small
   # server is not starved. Sandboxes reach it through the control plane (/models), never directly.
+  # Optional, and started on its own (`--profile models`): its image is several gigabytes, so the installer and the
+  # app start it only where there is room, and a download that fails or doesn't fit never keeps the runner down.
   ollama:
     <<: *logs
     image: ollama/ollama:latest
+    profiles: [models]
     restart: unless-stopped
     volumes: [ollama-models:/root/.ollama]
     environment:
@@ -51,8 +54,9 @@ services:
       THREADRUN_TURN_TIMEOUT_SECS: 900
       THREADRUN_PHONE_URL: ${THREADRUN_PHONE_URL:-}
       THREADRUN_PHONE_TUNNEL: ${THREADRUN_PHONE_TUNNEL:-}
-      # Local open-weight models: the control plane reaches the shared host and proxies it to the sandboxes.
-      THREADRUN_OLLAMA_URL: http://ollama:11434
+      # Local open-weight models: the control plane reaches the shared host and proxies it to the sandboxes. Set
+      # only while the host runs, so a runner without room for it offers no local models instead of failing pulls.
+      THREADRUN_OLLAMA_URL: ${THREADRUN_OLLAMA_URL:-}
 
   # Phone and web access (servers only, off by default): HTTPS with a Let's Encrypt certificate in front of the
   # phone pages and the team's web app (/app/), which the server serves on 8788 with no other routes. Caddy proxies

@@ -32,6 +32,14 @@ done
 docker image prune -f >/dev/null 2>&1
 [ "$n" = 0 ] || echo "Removed $n earlier runner image(s)"
 
+# The local model host is optional and its image is several gigabytes. Without local models turned on it serves
+# nothing, and a download that never fit is the first thing to reclaim. Downloaded models are the person's data and
+# stay in their volume.
+if [ -z "${THREADRUN_OLLAMA_URL:-}" ]; then
+  docker rm -f threadrun-ollama-1 >/dev/null 2>&1 && echo "Removed the idle local model host"
+  docker image rm ollama/ollama:latest >/dev/null 2>&1 && echo "Removed the local model host image"
+fi
+
 if command -v apt-get >/dev/null; then
   apt-get clean && echo "Emptied the package download cache"
 fi

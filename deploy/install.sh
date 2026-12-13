@@ -129,6 +129,8 @@ chmod 0644 /opt/threadrun/compose.yaml; chmod 0755 /opt/threadrun/uninstall.sh
 install -d -m 0750 -o root -g threadrun /etc/threadrun
 # Phone access settings survive reinstalls and updates.
 KEEP=$(grep -E '^(COMPOSE_PROFILES|THREADRUN_PHONE_URL|THREADRUN_PHONE_DOMAIN)=' /etc/threadrun/runner.env 2>/dev/null || true)
+# Local models stay off unless this runner already had the model host on, or the app asks for it with TR_MODELS.
+OLD_OLLAMA_URL=$(sed -n 's/^THREADRUN_OLLAMA_URL=//p' /etc/threadrun/runner.env 2>/dev/null | tail -n 1)
 
 step "Configure the systemd service"
 COMPOSE="/usr/bin/docker compose -p threadrun -f /opt/threadrun/compose.yaml --env-file /etc/threadrun/runner.env"
@@ -185,6 +187,12 @@ pull_image() {
 }
 
 step "Pull the sandbox image"
+# The local model host is opt-in: images a runner without local models carries are gigabytes nothing needs, and an
+# image left by an update that ran out of disk is the first thing to reclaim before pulling the new version.
+if [ "${TR_MODELS:-}" != 1 ] && [ -z "${OLD_OLLAMA_URL}" ]; then
+  docker rm -f threadrun-ollama-1 >/dev/null 2>&1 || true
+  docker image rm ollama/ollama:latest >/dev/null 2>&1 || true
+fi
 # Make room first: earlier versions no container uses take gigabytes. `docker rmi` refuses images a container still
 # uses (the running control plane, a stopped sandbox), so those stay until the update has replaced them.
 for img in $(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '/threadrun-(server|sandbox|toolchain-[a-z]+):'); do
@@ -262,10 +270,47 @@ THREADRUN_SANDBOX_IMAGE=$TR_SANDBOX_IMAGE
 THREADRUN_TOOLCHAINS=${TR_TOOLCHAINS:-}
 THREADRUN_POOL_SIZE=${TR_POOL_SIZE:-1}
 THREADRUN_SLEEP_SECS=${TR_SLEEP_SECS:-600}
+THREADRUN_OLLAMA_URL=
 EOF
 [ -z "$KEEP" ] || echo "$KEEP" >>/etc/threadrun/runner.env
 umask 022
 chown root:threadrun /etc/threadrun/runner.env; chmod 0640 /etc/threadrun/runner.env
+
+# The shared open-weight model host is opt-in and its image is several gigabytes: it is downloaded and started only
+# when someone picks a local model (TR_MODELS=1), stays as it was on a normal update, and is removed with TR_MODELS=0.
+# Its profile keeps it out of the service's own `compose up`, so the runner starts either way.
+step "Local models"
+models=${TR_MODELS:-}
+if [ -z "$models" ]; then
+  if [ -n "${OLD_OLLAMA_URL}" ]; then models=1; else models=0; fi
+fi
+have=
+if [ "$models" = 1 ]; then
+  if docker image inspect ollama/ollama:latest >/dev/null 2>&1; then
+    have=1
+  else
+    free_mb=$(df -Pm /var/lib/docker 2>/dev/null | awk 'NR==2 {print $4}')
+    if [ -n "${free_mb:-}" ] && [ "$free_mb" -ge 8192 ]; then
+      echo "   downloading the model host (about 5 GB, once)"
+      quiet docker pull ollama/ollama:latest && have=1
+    fi
+  fi
+  if [ -n "$have" ] \
+     && quiet docker compose -p threadrun -f /opt/threadrun/compose.yaml --env-file /etc/threadrun/runner.env \
+        --profile models up -d --no-deps ollama; then
+    sed -i 's#^THREADRUN_OLLAMA_URL=.*#THREADRUN_OLLAMA_URL=http://ollama:11434#' /etc/threadrun/runner.env
+    chown root:threadrun /etc/threadrun/runner.env; chmod 0640 /etc/threadrun/runner.env
+    echo "   on"
+  elif [ "${TR_MODELS:-}" = 1 ]; then
+    fail "Local models need about 8 GB of free disk: ${free_mb:-little} MB free. Free space on the server, then download a model again."
+  else
+    echo "   the model host isn't here: local models stay off"
+  fi
+else
+  docker rm -f threadrun-ollama-1 >/dev/null 2>&1 || true
+  docker image rm ollama/ollama:latest >/dev/null 2>&1 || true
+  echo "   off (the model host is downloaded when someone picks a model)"
+fi
 
 # Restarting recreates the control plane, the agents' only way to the internet: a working agent's model request
 # would fail. So wait until none is working; nothing has been restarted yet, so a dropped SSH connection here is

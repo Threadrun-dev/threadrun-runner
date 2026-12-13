@@ -8,6 +8,9 @@ COMPOSE="docker compose -p threadrun -f /opt/threadrun/compose.yaml --env-file /
 
 say "Stop the runner service"
 systemctl disable --now threadrun >/dev/null 2>&1 || true
+# The model host is optional, so the compose project skips it without its profile: remove it first so its network
+# goes with everything else.
+docker rm -f threadrun-ollama-1 >/dev/null 2>&1 || true
 [ -f /opt/threadrun/compose.yaml ] && $COMPOSE down --remove-orphans >/dev/null 2>&1 || true
 
 docker rm -f threadrun-phone-1 >/dev/null 2>&1 || true
@@ -21,11 +24,11 @@ docker network ls -q --filter label=threadrun=1 | xargs -r docker network rm >/d
 
 if [ "${TR_PURGE:-0}" = 1 ]; then
   say "Delete thread data and images"
-  docker volume ls -q | grep -E '^(threadrun_server-data|threadrun_phone-data|threadrun-toolchains|tr-[0-9a-f]+)$' | xargs -r docker volume rm >/dev/null
+  docker volume ls -q | grep -E '^(threadrun_server-data|threadrun_phone-data|threadrun-toolchains|threadrun_ollama-models|tr-[0-9a-f]+)$' | xargs -r docker volume rm >/dev/null
   docker image ls --format '{{.Repository}}:{{.Tag}}' | grep -E '(^|/)threadrun-(server|sandbox|toolchain-[a-z]+):' | xargs -r docker image rm >/dev/null
-  docker image rm tecnativa/docker-socket-proxy:latest caddy:2-alpine >/dev/null 2>&1 || true
+  docker image rm tecnativa/docker-socket-proxy:latest caddy:2-alpine ollama/ollama:latest >/dev/null 2>&1 || true
 else
-  echo "   kept: thread data (Docker volumes threadrun_server-data and tr-*) and images"
+  echo "   kept: thread data (Docker volumes threadrun_server-data, tr-* and any downloaded models) and images"
 fi
 
 if [ -f /var/lib/threadrun-swap ]; then
