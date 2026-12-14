@@ -189,19 +189,53 @@ pull_image() {
 step "Pull the sandbox image"
 # The local model host is opt-in: images a runner without local models carries are gigabytes nothing needs, and an
 # image left by an update that ran out of disk is the first thing to reclaim before pulling the new version.
-if [ "${TR_MODELS:-}" != 1 ] && [ -z "${OLD_OLLAMA_URL}" ]; then
+# Turning local models off removes the host, its image and anything it downloaded, before anything else is pulled.
+if [ "${TR_MODELS:-}" = 0 ] || { [ -z "${TR_MODELS:-}" ] && [ -z "${OLD_OLLAMA_URL}" ]; }; then
   docker rm -f threadrun-ollama-1 >/dev/null 2>&1 || true
   docker image rm ollama/ollama:latest >/dev/null 2>&1 || true
+  docker volume rm threadrun_ollama-models >/dev/null 2>&1 || true
 fi
 # Make room first: earlier versions no container uses take gigabytes. `docker rmi` refuses images a container still
 # uses (the running control plane, a stopped sandbox), so those stay until the update has replaced them.
 for img in $(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '/threadrun-(server|sandbox|toolchain-[a-z]+):'); do
   current_image "$img" || docker rmi "$img" >/dev/null 2>&1 || true
 done
+# An update should not need anyone to press Clean up first: reclaim what earlier versions, failed downloads and
+# unused networks left. Only unused things go; a thread's workspace (`tr-*`), the database and the toolchain cache
+# stay, and so does anything a container still uses.
 docker image prune -f >/dev/null 2>&1 || true
+docker builder prune -af >/dev/null 2>&1 || true
+docker network prune -f >/dev/null 2>&1 || true
+for v in $(docker volume ls -qf dangling=true 2>/dev/null); do
+  case "$v" in
+    tr-*|threadrun_server-data|threadrun-toolchains|threadrun_phone-data|threadrun_ollama-models) ;;
+    *) docker volume rm "$v" >/dev/null 2>&1 || true ;;
+  esac
+done
+command -v apt-get >/dev/null 2>&1 && apt-get clean >/dev/null 2>&1 || true
+journalctl --vacuum-size=20M >/dev/null 2>&1 || true
 free_mb=$(df -Pm /var/lib/docker 2>/dev/null | awk 'NR==2 {print $4}')
 need=3072
 for lang in $(echo "${TR_TOOLCHAINS:-}" | tr ',' ' '); do [ -n "$lang" ] && need=$((need + 1400)); done
+if [ -n "$free_mb" ] && [ "$free_mb" -lt 3072 ]; then
+  # A pull that ran out of disk leaves layers in containerd that no image lists and only its collector frees; that
+  # needs the daemon stopped. Skip while an agent works, since that would cut its turn, and let Repair handle it.
+  busy=$(curl -fsS --max-time 3 http://127.0.0.1:8787/healthz/busy 2>/dev/null) || busy=0
+  case "$busy" in ''|*[!0-9]*) busy=0 ;; esac
+  if [ "$busy" = 0 ]; then
+    echo "   only ${free_mb} MB free: reclaiming what interrupted downloads left"
+    systemctl stop docker.socket docker containerd >/dev/null 2>&1 || true
+    rm -rf /var/lib/containerd/io.containerd.content.v1.content/ingest/* \
+           /var/lib/docker/containerd/daemon/io.containerd.content.v1.content/ingest/* \
+           /var/lib/docker/tmp/* 2>/dev/null || true
+    systemctl start containerd >/dev/null 2>&1 || true
+    systemctl start docker >/dev/null 2>&1 || true
+    for _ in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 1; done
+    sleep 10
+    docker image prune -af >/dev/null 2>&1 || true
+    free_mb=$(df -Pm /var/lib/docker 2>/dev/null | awk 'NR==2 {print $4}')
+  fi
+fi
 if [ -n "$free_mb" ] && [ "$free_mb" -lt "$need" ] && ! docker image inspect "$TR_SANDBOX_IMAGE" >/dev/null 2>&1; then
   echo "   only ${free_mb} MB free; the images need about $((need / 1024)) GB while they unpack. Press Clean up on the server's card, or free disk space, then update again."
 fi
@@ -230,15 +264,24 @@ done
 
 step "Install the toolchains"
 # The runner's read-only cache: one copy per language, shared by every sandbox. TR_TOOLCHAINS is the list the app
-# passed (empty = none).
+# passed (empty = none). A toolchain image is a package, not the runner: when there is no room to download one, the
+# languages already in the cache stay and the runner still starts, instead of the install failing on a full disk.
 volume_sh() { docker run --rm -u 0 --entrypoint sh -v threadrun-toolchains:/out "$TR_SANDBOX_IMAGE" -c "$1"; }
 docker volume create threadrun-toolchains >/dev/null 2>&1 || true
 for lang in $(echo "${TR_TOOLCHAINS:-}" | tr ',' ' '); do
   [ -n "$lang" ] || continue
   img=$(toolchain_image "$lang")
   if ! docker image inspect "$img" >/dev/null 2>&1; then
+    free_mb=$(df -Pm /var/lib/docker 2>/dev/null | awk 'NR==2 {print $4}')
+    if [ -n "${free_mb:-}" ] && [ "$free_mb" -lt 3500 ]; then
+      echo "   skipping $lang: about 1.4 GB is needed and ${free_mb} MB is free. Apply it again after freeing space."
+      continue
+    fi
     echo "   pulling $img"
-    pull_image "$img" || fail "Couldn't pull $img: $(tail -n 1 "$LOG"). Publish the images (GitHub Actions → images) and make the packages public, or copy them from a computer with the same architecture."
+    if ! pull_image "$img"; then
+      echo "   couldn't pull $img: $(tail -n 1 "$LOG"); keeping what the cache already has"
+      continue
+    fi
   fi
   if docker run --rm --entrypoint sh -v threadrun-toolchains:/out "$img" \
        -c "cmp -s /out/$lang/.version /opt/toolchain/.version" >/dev/null 2>&1; then
@@ -286,14 +329,20 @@ if [ -z "$models" ]; then
 fi
 have=
 if [ "$models" = 1 ]; then
-  if docker image inspect ollama/ollama:latest >/dev/null 2>&1; then
-    have=1
-  else
-    free_mb=$(df -Pm /var/lib/docker 2>/dev/null | awk 'NR==2 {print $4}')
-    if [ -n "${free_mb:-}" ] && [ "$free_mb" -ge 8192 ]; then
-      echo "   downloading the model host (about 5 GB, once)"
-      quiet docker pull ollama/ollama:latest && have=1
+  docker image inspect ollama/ollama:latest >/dev/null 2>&1 && have=1
+  free_mb=$(df -Pm /var/lib/docker 2>/dev/null | awk 'NR==2 {print $4}')
+  if [ "${TR_MODELS:-}" = 1 ]; then
+    # Someone picked a model: the model host (when it isn't here yet), the model's weights and the runner's reserve
+    # must all fit, so a download can never fill the disk as it did before this check existed.
+    need_mb=$(( ${TR_MODEL_MB:-0} + 2048 ))
+    [ -n "$have" ] || need_mb=$((need_mb + 6144))
+    if [ -n "${free_mb:-}" ] && [ "$free_mb" -lt "$need_mb" ]; then
+      fail "Local models need about $((need_mb / 1024)) GB free for the model host and this model; ${free_mb} MB is free. Free space on the server, or pick a smaller model."
     fi
+  fi
+  if [ -z "$have" ] && [ -n "${free_mb:-}" ] && [ "$free_mb" -ge 6144 ]; then
+    echo "   downloading the model host (about 5 GB, once)"
+    quiet docker pull ollama/ollama:latest && have=1
   fi
   if [ -n "$have" ] \
      && quiet docker compose -p threadrun -f /opt/threadrun/compose.yaml --env-file /etc/threadrun/runner.env \
@@ -302,13 +351,14 @@ if [ "$models" = 1 ]; then
     chown root:threadrun /etc/threadrun/runner.env; chmod 0640 /etc/threadrun/runner.env
     echo "   on"
   elif [ "${TR_MODELS:-}" = 1 ]; then
-    fail "Local models need about 8 GB of free disk: ${free_mb:-little} MB free. Free space on the server, then download a model again."
+    fail "The local model host didn't start. Free some disk, then choose the model again."
   else
     echo "   the model host isn't here: local models stay off"
   fi
 else
   docker rm -f threadrun-ollama-1 >/dev/null 2>&1 || true
   docker image rm ollama/ollama:latest >/dev/null 2>&1 || true
+  docker volume rm threadrun_ollama-models >/dev/null 2>&1 || true
   echo "   off (the model host is downloaded when someone picks a model)"
 fi
 

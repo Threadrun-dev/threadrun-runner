@@ -32,12 +32,22 @@ done
 docker image prune -f >/dev/null 2>&1
 [ "$n" = 0 ] || echo "Removed $n earlier runner image(s)"
 
+# Orphaned Docker data: networks no container is attached to, and volumes nothing uses except the ones Threadrun
+# keeps. A thread's workspace (`tr-*`) and its database stay even when no container is running: they hold work.
+docker network prune -f >/dev/null 2>&1 || true
+for v in $(docker volume ls -qf dangling=true 2>/dev/null); do
+  case "$v" in
+    tr-*|threadrun_server-data|threadrun-toolchains|threadrun_phone-data|threadrun_ollama-models) ;;
+    *) docker volume rm "$v" >/dev/null 2>&1 && echo "Removed an unused volume" ;;
+  esac
+done
+
 # The local model host is optional and its image is several gigabytes. Without local models turned on it serves
-# nothing, and a download that never fit is the first thing to reclaim. Downloaded models are the person's data and
-# stay in their volume.
+# nothing, and a download that never fit is the first thing to reclaim. Downloaded models go with it.
 if [ -z "${THREADRUN_OLLAMA_URL:-}" ]; then
   docker rm -f threadrun-ollama-1 >/dev/null 2>&1 && echo "Removed the idle local model host"
   docker image rm ollama/ollama:latest >/dev/null 2>&1 && echo "Removed the local model host image"
+  docker volume rm threadrun_ollama-models >/dev/null 2>&1 && echo "Removed the local model host's downloads"
 fi
 
 if command -v apt-get >/dev/null; then

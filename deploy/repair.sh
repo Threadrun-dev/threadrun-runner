@@ -41,10 +41,26 @@ for img in $(docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | gre
   keep_image "$img" || docker image rm "$img" >/dev/null 2>&1 || true
 done
 docker image prune -f >/dev/null 2>&1 || true
-# The optional model host is several gigabytes, and only useful while local models are on.
+docker network prune -f >/dev/null 2>&1 || true
+# Volumes nothing uses, except the ones Threadrun keeps: a thread's workspace (`tr-*`) and its database hold work
+# even when no container runs.
+for v in $(docker volume ls -qf dangling=true 2>/dev/null); do
+  case "$v" in
+    tr-*|threadrun_server-data|threadrun-toolchains|threadrun_phone-data|threadrun_ollama-models) ;;
+    *) docker volume rm "$v" >/dev/null 2>&1 || true ;;
+  esac
+done
+# The optional model host is several gigabytes, and only useful while local models are on. With them off, its image
+# and anything it downloaded go too.
 if [ -z "${THREADRUN_OLLAMA_URL:-}" ]; then
   docker rm -f threadrun-ollama-1 >/dev/null 2>&1 || true
   docker image rm ollama/ollama:latest >/dev/null 2>&1 || true
+  docker volume rm threadrun_ollama-models >/dev/null 2>&1 || true
+else
+  # With local models on, a download that was interrupted left partial blobs nothing will finish using.
+  docker image inspect ollama/ollama:latest >/dev/null 2>&1 \
+    && docker run --rm -v threadrun_ollama-models:/root/.ollama --entrypoint sh ollama/ollama \
+       -c 'rm -f /root/.ollama/models/blobs/*-partial*' >/dev/null 2>&1 || true
 fi
 
 say "Clear build caches, package downloads and old logs"
