@@ -53,6 +53,27 @@ command -v apt-get >/dev/null 2>&1 && apt-get clean >/dev/null 2>&1 || true
 journalctl --vacuum-size=20M >/dev/null 2>&1 || true
 rm -f /var/log/threadrun-install.log
 
+# A pull that ran out of disk leaves the layers it downloaded and half-extracted in containerd. No image references
+# them, so the image commands above can't see them and only containerd's collector frees them, usually after a
+# restart. When space is still short, restart it with a clean ingest, let it settle, and prune again.
+free=$(free_mb)
+if [ -n "$free" ] && [ "$free" -lt 3072 ]; then
+  say "Reclaim the downloads an interrupted update left"
+  systemctl stop docker.socket docker containerd >/dev/null 2>&1 || true
+  rm -rf /var/lib/containerd/io.containerd.content.v1.content/ingest/* \
+         /var/lib/docker/containerd/daemon/io.containerd.content.v1.content/ingest/* \
+         /var/lib/docker/tmp/* 2>/dev/null || true
+  systemctl start containerd >/dev/null 2>&1 || true
+  systemctl start docker >/dev/null 2>&1 || true
+  for _ in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 1; done
+  # Give the collector time to remove what the restart made unreachable, then prune once more.
+  sleep 20
+  docker image prune -af >/dev/null 2>&1 || true
+  docker builder prune -af >/dev/null 2>&1 || true
+  store=$(du -xsm /var/lib/containerd 2>/dev/null | awk '{print $1}')
+  [ -z "${store:-}" ] || echo "   containerd's store is $store MB"
+fi
+
 now=$(free_mb)
 freed=0
 [ -z "${before:-}" ] || [ -z "$now" ] || freed=$((now - before))
