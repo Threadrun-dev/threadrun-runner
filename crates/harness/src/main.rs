@@ -17,11 +17,19 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
+mod state;
+use state::{
+    Episode, MemoryFact, MemoryFile, TaskState, add_memory, clip as clip_text, compaction_cut, looks_like_secret,
+    memory_prompt, summarize_repo_map,
+};
+
 const DEFAULT_BASE: &str = "https://opencode.ai/inference/openai/v1";
 const DEFAULT_MODEL: &str = "big-pickle";
 const MAX_ROUNDS: usize = 40;
 const MAX_TOOL_BYTES: usize = 30_000;
 const HISTORY_LIMIT: usize = 240;
+const MAX_REVIEWS_PER_TURN: u64 = 2;
+const MAX_REVIEW_DIFF: usize = 26_000;
 
 /// The free models the built-in harness offers out of the box, with their context windows.
 const FREE_MODELS: &[(&str, &str, u64)] = &[
@@ -61,6 +69,18 @@ struct App {
     /// Models discovered from the providers this thread has credentials for (`models.dev`), as
     /// `(provider/model, name, context)`.
     dynamic: Arc<Mutex<Vec<(String, String, u64)>>>,
+    /// Structured work state: requirements, plan, changed files and verification evidence.
+    task: Arc<Mutex<TaskState>>,
+    /// Durable project facts shared by sessions in this workspace, with their provenance.
+    memory: Arc<Mutex<Vec<MemoryFact>>>,
+    /// Per-session audit trail of turns, tools, checks and entropy signals.
+    episode: Arc<Mutex<Episode>>,
+    /// Set by the `compact_context` tool; the next model round performs a mechanical compaction.
+    force_compact: Arc<AtomicBool>,
+    /// Independent reviewer calls spent in the current turn.
+    reviews_used: Arc<AtomicU64>,
+    /// Tool calls executed in the current turn, for the episode trace.
+    turn_tools: Arc<AtomicU64>,
 }
 
 impl App {
@@ -129,23 +149,130 @@ impl App {
         self.all_models().await.iter().find(|(id, _, _)| id.as_str() == model).map(|(_, _, c)| *c).unwrap_or(128_000)
     }
 
+    fn safe_session(session: &str) -> String {
+        let cleaned: String = session
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .collect();
+        if cleaned.is_empty() { "session".into() } else { cleaned }
+    }
+
+    fn sessions_dir(&self) -> PathBuf {
+        self.cwd.join(".threadrun").join("harness").join("sessions")
+    }
+
     async fn state_path(&self, session: &str) -> PathBuf {
-        self.cwd.join(".threadrun").join("harness").join("sessions").join(format!("{session}.json"))
+        self.sessions_dir().join(format!("{}.json", Self::safe_session(session)))
+    }
+
+    async fn archive_path(&self, session: &str) -> PathBuf {
+        self.sessions_dir().join(format!("{}.archive.jsonl", Self::safe_session(session)))
+    }
+
+    async fn episode_path(&self, session: &str) -> PathBuf {
+        self.cwd
+            .join(".threadrun")
+            .join("harness")
+            .join("episodes")
+            .join(format!("{}.json", Self::safe_session(session)))
+    }
+
+    fn memory_path(&self) -> PathBuf {
+        self.cwd.join(".threadrun").join("harness").join("memory.json")
+    }
+
+    async fn begin_session(&self, session: &str) {
+        *self.session_id.lock().await = session.to_string();
+        *self.history.lock().await = Vec::new();
+        *self.task.lock().await = TaskState::default();
+        self.tokens.store(0, SeqCst);
+        self.force_compact.store(false, SeqCst);
+        self.reviews_used.store(0, SeqCst);
+        let model = self.model.lock().await.clone();
+        *self.episode.lock().await = Episode::new(session, &model, now_ms());
+    }
+
+    async fn load_memory(&self) {
+        let Ok(bytes) = tokio::fs::read(self.memory_path()).await else { return };
+        let Ok(file) = serde_json::from_slice::<MemoryFile>(&bytes) else { return };
+        *self.memory.lock().await = file.facts;
+    }
+
+    async fn save_memory(&self) {
+        let path = self.memory_path();
+        if let Some(dir) = path.parent() {
+            let _ = tokio::fs::create_dir_all(dir).await;
+        }
+        let facts = self.memory.lock().await.clone();
+        let body = MemoryFile { version: 1, facts };
+        if let Ok(bytes) = serde_json::to_vec_pretty(&body) {
+            let _ = tokio::fs::write(path, bytes).await;
+        }
+    }
+
+    async fn load_episode(&self, session: &str) {
+        let model = self.model.lock().await.clone();
+        let path = self.episode_path(session).await;
+        if let Ok(bytes) = tokio::fs::read(path).await
+            && let Ok(episode) = serde_json::from_slice::<Episode>(&bytes)
+        {
+            *self.episode.lock().await = episode;
+            return;
+        }
+        *self.episode.lock().await = Episode::new(session, &model, now_ms());
+    }
+
+    async fn save_episode(&self) {
+        let session = self.session_id.lock().await.clone();
+        let episode = self.episode.lock().await.clone();
+        let path = self.episode_path(&session).await;
+        if let Some(dir) = path.parent() {
+            let _ = tokio::fs::create_dir_all(dir).await;
+        }
+        if let Ok(bytes) = serde_json::to_vec_pretty(&episode) {
+            let _ = tokio::fs::write(path, bytes).await;
+        }
+    }
+
+    async fn archive_messages(&self, messages: &[Value]) {
+        if messages.is_empty() {
+            return;
+        }
+        let session = self.session_id.lock().await.clone();
+        let path = self.archive_path(&session).await;
+        if let Some(dir) = path.parent() {
+            let _ = tokio::fs::create_dir_all(dir).await;
+        }
+        let mut data = String::new();
+        let at = now_ms();
+        for message in messages {
+            if let Ok(line) = serde_json::to_string(&json!({"at": at, "message": message})) {
+                data.push_str(&line);
+                data.push('\n');
+            }
+        }
+        if let Ok(mut file) = tokio::fs::OpenOptions::new().create(true).append(true).open(&path).await {
+            let _ = file.write_all(data.as_bytes()).await;
+            let _ = file.flush().await;
+        }
     }
 
     async fn save(&self, session: &str) {
-        let history = {
+        let (history, dropped) = {
             let mut h = self.history.lock().await;
+            let mut dropped = Vec::new();
             if h.len() > HISTORY_LIMIT {
                 let keep = h.len() - HISTORY_LIMIT;
-                h.drain(0..keep);
+                dropped = h.drain(0..keep).collect();
             }
-            h.clone()
+            (h.clone(), dropped)
         };
+        self.archive_messages(&dropped).await;
         let model = self.model.lock().await.clone();
         let effort = self.effort.lock().await.clone();
         let tokens = self.tokens.load(SeqCst);
-        let body = json!({"model": model, "effort": effort, "tokens": tokens, "messages": history});
+        let task = self.task.lock().await.clone();
+        let body = json!({"model": model, "effort": effort, "tokens": tokens, "messages": history, "task": task});
         let path = self.state_path(session).await;
         if let Some(dir) = path.parent() {
             let _ = tokio::fs::create_dir_all(dir).await;
@@ -155,20 +282,26 @@ impl App {
 
     async fn restore(&self, session: &str) {
         let path = self.state_path(session).await;
-        let Ok(bytes) = tokio::fs::read(path).await else { return };
-        let Ok(v) = serde_json::from_slice::<Value>(&bytes) else { return };
-        if let Some(m) = v["model"].as_str() {
-            *self.model.lock().await = m.to_string();
+        if let Ok(bytes) = tokio::fs::read(&path).await
+            && let Ok(v) = serde_json::from_slice::<Value>(&bytes)
+        {
+            if let Some(m) = v["model"].as_str() {
+                *self.model.lock().await = m.to_string();
+            }
+            if let Some(e) = v["effort"].as_str() {
+                *self.effort.lock().await = e.to_string();
+            }
+            if let Some(t) = v["tokens"].as_u64() {
+                self.tokens.store(t, SeqCst);
+            }
+            if let Some(messages) = v["messages"].as_array() {
+                *self.history.lock().await = messages.clone();
+            }
+            if let Ok(task) = serde_json::from_value::<TaskState>(v["task"].clone()) {
+                *self.task.lock().await = task;
+            }
         }
-        if let Some(e) = v["effort"].as_str() {
-            *self.effort.lock().await = e.to_string();
-        }
-        if let Some(t) = v["tokens"].as_u64() {
-            self.tokens.store(t, SeqCst);
-        }
-        if let Some(messages) = v["messages"].as_array() {
-            *self.history.lock().await = messages.clone();
-        }
+        self.load_episode(session).await;
     }
 }
 
@@ -468,16 +601,47 @@ fn opencode_auth_path() -> Option<PathBuf> {
         .map(|home| PathBuf::from(home).join(".local/share/opencode/auth.json"))
 }
 
-/// An OpenCode plan key: the env, or the provider's `key` entry in OpenCode's stored logins. Free models need none.
+/// The token in one OpenCode login: an API key, or an unexpired OAuth access token. Free models need none.
+fn login_token(entry: &Value, now: u64) -> Option<String> {
+    let text =
+        |value: &Value| value.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+    if let Some(key) = text(&entry["key"]) {
+        return Some(key);
+    }
+    if entry["type"].as_str() == Some("oauth") {
+        if let Some(expires) = entry["expires"].as_u64().filter(|expires| *expires > 0)
+            && expires <= now
+        {
+            return None;
+        }
+        return text(&entry["access"]);
+    }
+    None
+}
+
+/// The token for an OpenCode provider in its stored logins. A Console OAuth sign-in under `opencode` also unlocks
+/// the Go endpoint; a plain Zen key stays on Zen. Free models need none.
+fn opencode_login_token(logins: &serde_json::Map<String, Value>, provider: &str, now: u64) -> Option<String> {
+    let names: &[&str] =
+        if provider == "opencode-go" { &["opencode-go"] } else { &["opencode", "opencode-zen"] };
+    if let Some(token) = names.iter().find_map(|name| logins.get(*name).and_then(|v| login_token(v, now))) {
+        return Some(token);
+    }
+    if provider == "opencode-go" {
+        return ["opencode", "opencode-zen"].iter().find_map(|name| {
+            let entry = logins.get(*name)?;
+            (entry["type"].as_str() == Some("oauth")).then(|| login_token(entry, now)).flatten()
+        });
+    }
+    None
+}
+
+/// An OpenCode plan token: the env, or the provider's entry in OpenCode's stored logins.
 fn opencode_key(provider: &str) -> Option<String> {
     if let Some(key) = env_key("OPENCODE_API_KEY") {
         return Some(key);
     }
-    let logins = opencode_logins();
-    let names: &[&str] = if provider == "opencode-go" { &["opencode-go"] } else { &["opencode", "opencode-zen"] };
-    names.iter().find_map(|name| {
-        logins.get(*name).and_then(|v| v["key"].as_str()).map(str::trim).filter(|k| !k.is_empty()).map(String::from)
-    })
+    opencode_login_token(&opencode_logins(), provider, now_ms())
 }
 
 /// The API key for a model provider, or none when this thread has no login for it.
@@ -622,6 +786,9 @@ fn models_from_catalog(catalog: &Value, available: &[&str]) -> Vec<(String, Stri
             if *id == "opencode" && FREE_MODELS.iter().any(|(free, _, _)| *free == model_id.as_str()) {
                 continue;
             }
+            if info["status"].as_str() == Some("deprecated") {
+                continue;
+            }
             if info["tool_call"].as_bool() == Some(false) {
                 continue;
             }
@@ -642,25 +809,23 @@ fn models_from_catalog(catalog: &Value, available: &[&str]) -> Vec<(String, Stri
     out
 }
 
-/// Offers the models this thread's credentials unlock, then reports the new options. Runs after `session/new` so
-/// a slow catalog never delays the session; a failure leaves the free models in place.
+/// Offers the models this thread's credentials unlock, then reports the options. Runs after `session/new` so a
+/// slow catalog never delays the session; a failure leaves the free models in place. The final update is always
+/// sent, even when unchanged, so a probe can tell discovery is done instead of closing on the initial free list.
 async fn discover(app: &App) {
-    if std::env::var_os("THREADRUN_HARNESS_OFFLINE").is_some() {
-        return;
+    let overridden = std::env::var("THREADRUN_HARNESS_BASE_URL").ok().is_some_and(|v| !v.trim().is_empty());
+    if std::env::var_os("THREADRUN_HARNESS_OFFLINE").is_none() && !overridden {
+        let available: Vec<&'static str> =
+            PROVIDERS.iter().map(|p| p.id).filter(|id| key_for(id).is_some()).collect();
+        if !available.is_empty()
+            && let Ok(catalog) = models_dev().await
+        {
+            let list = models_from_catalog(&catalog, &available);
+            if !list.is_empty() {
+                *app.dynamic.lock().await = list;
+            }
+        }
     }
-    if std::env::var("THREADRUN_HARNESS_BASE_URL").ok().is_some_and(|v| !v.trim().is_empty()) {
-        return;
-    }
-    let available: Vec<&'static str> = PROVIDERS.iter().map(|p| p.id).filter(|id| key_for(id).is_some()).collect();
-    if available.is_empty() {
-        return;
-    }
-    let Ok(catalog) = models_dev().await else { return };
-    let list = models_from_catalog(&catalog, &available);
-    if list.is_empty() {
-        return;
-    }
-    *app.dynamic.lock().await = list;
     app.update(json!({"sessionUpdate": "config_option_update", "configOptions": app.config().await})).await;
 }
 
@@ -680,10 +845,12 @@ fn clip(mut s: String, max: usize) -> String {
     s
 }
 
-fn system_prompt(cwd: &Path) -> String {
-    format!(
+async fn system_prompt(app: &App) -> String {
+    let task_state = app.task.lock().await.clone();
+    let memory = memory_prompt(&app.memory.lock().await, 3000);
+    let mut prompt = format!(
         "You are Threadrun, a fast coding agent running in a terminal and in a Threadrun sandbox. \
-You work in the current directory: {cwd}.\n\n\
+You work in the current directory: {}.\n\n\
 Work in small, verifiable steps. Read the relevant files before editing. Prefer the smallest correct change \
 and keep the existing style. Run tests or the build when the project has them. Never commit, push or rewrite \
 history unless the person explicitly asks. Never print secrets or tokens. When a command or tool fails, read \
@@ -691,10 +858,29 @@ the error and fix the cause instead of guessing.\n\n\
 Answer in plain, compact prose. Use short sentences. Do not add a summary of what you did unless it helps the \
 person decide what to do next. Use fenced code blocks only for code. Cite files as path:line.\n\n\
 Tools: bash runs a shell command; read_file reads a file; list_dir lists a directory; grep searches text; \
-write_file creates or replaces a file; edit_file replaces an exact old string once. Use them instead of \
-guessing about the workspace.",
-        cwd = cwd.display()
-    )
+repo_map gives a deterministic file/manifests/tests overview; write_file creates or replaces a file; edit_file \
+replaces an exact old string once.\n\n\
+Work as an evidence-first harness:\n\
+- For multi-step work, call task_state with the goal, concrete requirements, a short plan and next steps. Update \
+it when the plan or facts change.\n\
+- Verify each requirement with check: it runs a command and records its exit status as evidence for that exact \
+requirement text. Run the relevant tests or build checks, fix failures and rerun them. Never claim a change works \
+without passing evidence; if something cannot be checked, say so and record it as an open question.\n\
+- Use remember for durable project facts that will help future sessions. Never store secrets or transient notes.\n\
+- Use compact_context when the conversation is crowded; task state, memory and archived originals are preserved.\n\
+- Use review_changes for an independent second pass on the current diff (budgeted per turn). Treat its findings \
+as review input, not approval.",
+        app.cwd.display()
+    );
+    if !task_state.is_empty() {
+        prompt.push_str("\n\nCurrent task state:\n");
+        prompt.push_str(&clip(task_state.summary(), 6000));
+    }
+    if !memory.trim().is_empty() {
+        prompt.push_str("\n\nRemembered project facts:\n");
+        prompt.push_str(&clip(memory, 3000));
+    }
+    prompt
 }
 
 fn tool_specs() -> Value {
@@ -736,7 +922,8 @@ fn tool_specs() -> Value {
             "Search files for a regular expression.",
             json!({
                 "pattern": {"type": "string", "description": "The regular expression"},
-                "path": {"type": "string", "description": "File or directory to search (default: the working directory)"}
+                "path": {"type": "string",
+                    "description": "File or directory to search (default: the working directory)"}
             }),
             json!(["pattern"])
         ),
@@ -758,6 +945,67 @@ fn tool_specs() -> Value {
                 "new": {"type": "string", "description": "The replacement text"}
             }),
             json!(["path", "old", "new"])
+        ),
+        f(
+            "task_state",
+            "Read or update the structured task state: goal, requirements, plan, open questions and next steps. \
+Call with no fields to read it. Provide only the fields to change; arrays replace their field.",
+            json!({
+                "goal": {"type": "string", "description": "The task's goal"},
+                "requirements": {"type": "array", "items": {"type": "string"},
+                    "description": "Concrete requirements the work must satisfy"},
+                "plan": {"type": "array", "items": {"type": "string"}, "description": "Short ordered plan"},
+                "open_questions": {"type": "array", "items": {"type": "string"},
+                    "description": "Unresolved questions or things that could not be checked"},
+                "next_steps": {"type": "array", "items": {"type": "string"}, "description": "Immediate next steps"}
+            }),
+            json!([])
+        ),
+        f(
+            "check",
+            "Run a verification command and record its exit status as evidence for a requirement. The requirement \
+text should match the requirement recorded in task_state. A failing exit status is reported as a failed check.",
+            json!({
+                "requirement": {"type": "string", "description": "The requirement this check verifies"},
+                "command": {"type": "string", "description": "The shell command to run"},
+                "timeout_secs": {"type": "integer", "description": "Timeout in seconds (default 120, max 600)"}
+            }),
+            json!(["requirement", "command"])
+        ),
+        f(
+            "remember",
+            "Remember a durable project fact for future sessions in this workspace. Never store secrets, \
+credentials or transient notes.",
+            json!({
+                "text": {"type": "string", "description": "The fact to remember"},
+                "kind": {"type": "string", "description": "Optional category, such as build, architecture or test"}
+            }),
+            json!(["text"])
+        ),
+        f(
+            "repo_map",
+            "Build a compact deterministic map of the repository: top-level groups, manifests, test files and a \
+bounded file list. Use it before broad searching.",
+            json!({
+                "path": {"type": "string", "description": "Directory to map (default: the working directory)"}
+            }),
+            json!([])
+        ),
+        f(
+            "review_changes",
+            "Ask an independent reviewer model for concrete findings on the current task state and working-tree diff. \
+Budgeted per turn; findings are review input, not approval.",
+            json!({
+                "focus": {"type": "string", "description": "Optional area for the reviewer to focus on"}
+            }),
+            json!([])
+        ),
+        f(
+            "compact_context",
+            "Mechanically compact older conversation history at the next model round. Original messages are archived \
+and task state and memory are preserved.",
+            json!({}),
+            json!([])
         ),
     ])
 }
@@ -812,7 +1060,14 @@ async fn run() -> Result<()> {
         mcp: Arc::new(Mutex::new(Vec::new())),
         mcp_tools: Arc::new(Mutex::new(HashMap::new())),
         dynamic: Arc::new(Mutex::new(Vec::new())),
+        task: Arc::new(Mutex::new(TaskState::default())),
+        memory: Arc::new(Mutex::new(Vec::new())),
+        episode: Arc::new(Mutex::new(Episode::default())),
+        force_compact: Arc::new(AtomicBool::new(false)),
+        reviews_used: Arc::new(AtomicU64::new(0)),
+        turn_tools: Arc::new(AtomicU64::new(0)),
     };
+    app.load_memory().await;
     let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
     tokio::spawn(read_stdin(tx, app.pending.clone()));
     while let Some(msg) = rx.recv().await {
@@ -862,9 +1117,7 @@ async fn handle(app: &App, msg: Value) {
         }
         "session/new" => {
             let session = format!("thr-{}-{}", std::process::id(), now_ms());
-            *app.session_id.lock().await = session.clone();
-            *app.history.lock().await = Vec::new();
-            app.tokens.store(0, SeqCst);
+            app.begin_session(&session).await;
             app.spawn_mcp(&params["mcpServers"]).await;
             app.reply(&id, json!({"sessionId": session, "configOptions": app.config().await})).await;
             let app = app.clone();
@@ -875,6 +1128,8 @@ async fn handle(app: &App, msg: Value) {
             if !session.is_empty() {
                 *app.session_id.lock().await = session.clone();
                 app.restore(&session).await;
+            } else {
+                app.begin_session(&session).await;
             }
             app.spawn_mcp(&params["mcpServers"]).await;
             app.reply(&id, json!({"sessionId": session, "configOptions": app.config().await})).await;
@@ -913,6 +1168,9 @@ async fn handle(app: &App, msg: Value) {
             let text = prompt_text(&params["prompt"]);
             if text.trim() == "/compact" {
                 compact(app, true).await;
+                let session = app.session_id.lock().await.clone();
+                app.save(&session).await;
+                app.save_episode().await;
                 app.reply(&id, json!({"stopReason": "end_turn"})).await;
                 return;
             }
@@ -920,12 +1178,22 @@ async fn handle(app: &App, msg: Value) {
             app.history.lock().await.push(json!({"role": "user", "content": text}));
             let app = app.clone();
             tokio::spawn(async move {
-                match turn(&app).await {
+                let result = turn(&app).await;
+                let model = app.model.lock().await.clone();
+                let cancelled = app.cancel.load(SeqCst);
+                let (status, input, output, tools) = match &result {
                     Ok(usage) => {
-                        let stop = if app.cancel.load(SeqCst) { "cancelled" } else { "end_turn" };
+                        (if cancelled { "cancelled" } else { "end_turn" }, usage.input, usage.output, usage.tools)
+                    }
+                    Err(_) => {
+                        (if cancelled { "cancelled" } else { "error" }, 0, 0, app.turn_tools.load(SeqCst) as u32)
+                    }
+                };
+                match result {
+                    Ok(usage) => {
                         app.reply(
                             &id,
-                            json!({"stopReason": stop, "usage": {
+                            json!({"stopReason": status, "usage": {
                                 "inputTokens": usage.input,
                                 "outputTokens": usage.output,
                                 "cachedReadTokens": 0,
@@ -935,15 +1203,18 @@ async fn handle(app: &App, msg: Value) {
                         .await;
                     }
                     Err(e) => {
-                        if !app.cancel.load(SeqCst) {
+                        if !cancelled {
                             app.error(&id, -32000, format!("{e:#}")).await;
                         } else {
                             app.reply(&id, json!({"stopReason": "cancelled"})).await;
                         }
                     }
                 }
+                let evidence = app.task.lock().await.evidence_status().to_string();
+                app.episode.lock().await.record_turn(&model, status, (input, output), tools, &evidence, now_ms());
                 let session = app.session_id.lock().await.clone();
                 app.save(&session).await;
+                app.save_episode().await;
             });
         }
         _ => {
@@ -971,10 +1242,13 @@ fn prompt_text(prompt: &Value) -> String {
 struct TurnUsage {
     input: u64,
     output: u64,
+    tools: u32,
 }
 
 async fn turn(app: &App) -> Result<TurnUsage> {
     app.cancel.store(false, SeqCst);
+    app.reviews_used.store(0, SeqCst);
+    app.turn_tools.store(0, SeqCst);
     let mut rounds = 0;
     let model = app.model.lock().await.clone();
     let size = app.context(&model).await;
@@ -988,7 +1262,8 @@ async fn turn(app: &App) -> Result<TurnUsage> {
         // The last round is answered without tools, so a turn that spent its rounds on tool calls ends with the
         // model's summary instead of an error that threw the work away.
         let wrap_up = rounds > MAX_ROUNDS;
-        compact(app, false).await;
+        let force = app.force_compact.swap(false, SeqCst);
+        compact(app, force).await;
         input += estimate_tokens(&app.history.lock().await);
         let (content, tools, usage) = stream(app, !wrap_up).await?;
         output += estimate_tokens(&[json!({"role": "assistant", "content": content})]);
@@ -1026,44 +1301,56 @@ async fn turn(app: &App) -> Result<TurnUsage> {
             "tool_calls": calls,
         }));
         for call in &tools {
-            let result = execute(app, call).await;
+            let (result, ok) = execute(app, call).await;
+            app.turn_tools.fetch_add(1, SeqCst);
+            app.episode.lock().await.note_tool(&call.name, ok, now_ms());
             app.history.lock().await.push(json!({
                 "role": "tool", "tool_call_id": call.id, "content": result,
             }));
         }
+    }
+    let task = app.task.lock().await.clone();
+    if !task.is_empty() && !app.cancel.load(SeqCst) {
+        app.text(format!("\n\n{}", task.evidence_footer())).await;
     }
     let used = estimate_tokens(&app.history.lock().await);
     app.tokens.store(used, SeqCst);
     app.update(json!({"sessionUpdate": "usage_update", "used": used, "size": size,
         "cost": {"amount": 0.0, "currency": "USD"}}))
         .await;
-    Ok(TurnUsage { input, output })
+    Ok(TurnUsage { input, output, tools: app.turn_tools.load(SeqCst) as u32 })
 }
 
-/// Keep the conversation inside the model's window: keep the recent turns, drop the middle, and tell the runner.
-/// `force` runs on `/compact` even below the harness's own safety threshold.
+/// Keep the conversation inside the model's window: keep the recent turns, archive the dropped originals under
+/// the session and tell the runner. Task state and memory live outside history, so the model keeps them. `force`
+/// also runs for `/compact` and for the `compact_context` tool.
 async fn compact(app: &App, force: bool) {
     let model = app.model.lock().await.clone();
     let size = app.context(&model).await;
-    let (used, trimmed) = {
+    let (used, dropped) = {
         let mut history = app.history.lock().await;
         let used = estimate_tokens(&history);
         if !force && (used < (size as f64 * 0.82) as u64 || history.len() <= 24) {
             return;
         }
         if history.len() <= 24 {
-            (used, false)
+            (used, Vec::new())
         } else {
-            let keep = 24;
-            let excess = history.len() - keep;
-            history.drain(..excess);
-            (estimate_tokens(&history), true)
+            let cut = compaction_cut(&history, 24);
+            if cut == 0 {
+                (used, Vec::new())
+            } else {
+                let dropped: Vec<Value> = history.drain(..cut).collect();
+                (estimate_tokens(&history), dropped)
+            }
         }
     };
     app.update(json!({"sessionUpdate": "compaction_update", "compactionId": "c1", "status": "in_progress",
         "progress": 0, "compaction_total": 1, "compaction_done": 0}))
         .await;
-    if trimmed {
+    if !dropped.is_empty() {
+        app.archive_messages(&dropped).await;
+        app.episode.lock().await.note_compaction(dropped.len(), now_ms());
         app.update(json!({"sessionUpdate": "usage_update", "used": used, "size": size})).await;
     }
     app.update(json!({"sessionUpdate": "compaction_update", "compactionId": "c1", "status": "completed",
@@ -1100,7 +1387,7 @@ fn tool_payload(allow_tools: bool, specs: Value) -> (Value, &'static str) {
 async fn stream(app: &App, allow_tools: bool) -> Result<(String, Vec<ToolCall>, (u64, u64))> {
     let model = app.model.lock().await.clone();
     let mut messages = Vec::with_capacity(2);
-    messages.push(json!({"role": "system", "content": system_prompt(&app.cwd)}));
+    messages.push(json!({"role": "system", "content": system_prompt(app).await}));
     messages.extend(app.history.lock().await.iter().cloned());
     let mut specs = tool_specs();
     if let Some(list) = specs.as_array_mut() {
@@ -1242,7 +1529,7 @@ fn friendly(detail: &str) -> String {
     message.to_string()
 }
 
-async fn execute(app: &App, call: &ToolCall) -> String {
+async fn execute(app: &App, call: &ToolCall) -> (String, bool) {
     let args: Value = serde_json::from_str(&call.arguments).unwrap_or_else(|_| json!({}));
     let mcp = app.mcp_target(&call.name).await;
     let (title, kind) = match &mcp {
@@ -1258,7 +1545,7 @@ async fn execute(app: &App, call: &ToolCall) -> String {
         app.update(json!({"sessionUpdate": "tool_call_update", "toolCallId": call_id, "status": "failed",
             "content": [{"type": "content", "content": {"type": "text", "text": output}}]}))
             .await;
-        return output.into();
+        return (output.into(), false);
     }
     let result = match mcp {
         Some((server, tool)) => server.call(&tool, &args).await.map(|(text, content)| ToolResult { text, content }),
@@ -1269,14 +1556,14 @@ async fn execute(app: &App, call: &ToolCall) -> String {
             app.update(json!({"sessionUpdate": "tool_call_update", "toolCallId": call_id, "status": "completed",
                 "content": result.content}))
                 .await;
-            result.text
+            (result.text, true)
         }
         Err(e) => {
             let output = clip(format!("{e:#}"), MAX_TOOL_BYTES);
             app.update(json!({"sessionUpdate": "tool_call_update", "toolCallId": call_id, "status": "failed",
                 "content": [{"type": "content", "content": {"type": "text", "text": output}}]}))
                 .await;
-            output
+            (output, false)
         }
     }
 }
@@ -1299,6 +1586,12 @@ fn describe(name: &str, args: &Value) -> (String, &'static str) {
         "edit_file" => (format!("edit {path}"), "edit"),
         "list_dir" => (format!("list {path}"), "search"),
         "grep" => (format!("search {}", args["pattern"].as_str().unwrap_or_default()), "search"),
+        "task_state" => ("update task state".into(), "other"),
+        "check" => (format!("check {}", clip_text(args["requirement"].as_str().unwrap_or("command"), 80)), "execute"),
+        "remember" => ("remember a project fact".into(), "other"),
+        "repo_map" => (format!("map repository {path}"), "search"),
+        "review_changes" => ("review changes independently".into(), "other"),
+        "compact_context" => ("compact conversation context".into(), "other"),
         other => (other.to_string(), "other"),
     }
 }
@@ -1413,11 +1706,14 @@ async fn run_tool(app: &App, name: &str, args: &Value) -> Result<ToolResult> {
             }
             let old = tokio::fs::read_to_string(&path).await.unwrap_or_default();
             tokio::fs::write(&path, body).await.with_context(|| format!("writing {}", path.display()))?;
-            let diff = json!({"type": "diff", "path": display_path(&app.cwd, &path),
-                "oldText": old, "newText": body});
+            let rel = display_path(&app.cwd, &path);
+            let diff = json!({"type": "diff", "path": rel, "oldText": old, "newText": body});
+            let now = now_ms();
+            app.task.lock().await.record_file(&rel, now);
+            app.episode.lock().await.note_file(&rel, now);
             Ok(ToolResult {
-                content: vec![diff, content(&format!("Wrote {}", display_path(&app.cwd, &path)))],
-                text: format!("Wrote {}", display_path(&app.cwd, &path)),
+                content: vec![diff, content(&format!("Wrote {rel}"))],
+                text: format!("Wrote {rel}"),
             })
         }
         "edit_file" => {
@@ -1430,12 +1726,98 @@ async fn run_tool(app: &App, name: &str, args: &Value) -> Result<ToolResult> {
             anyhow::ensure!(count == 1, "the old text occurs {count} times; make it unique");
             let next = body.replacen(old, new, 1);
             tokio::fs::write(&path, &next).await.with_context(|| format!("writing {}", path.display()))?;
-            let diff = json!({"type": "diff", "path": display_path(&app.cwd, &path),
-                "oldText": body, "newText": next});
+            let rel = display_path(&app.cwd, &path);
+            let diff = json!({"type": "diff", "path": rel, "oldText": body, "newText": next});
+            let now = now_ms();
+            app.task.lock().await.record_file(&rel, now);
+            app.episode.lock().await.note_file(&rel, now);
             Ok(ToolResult {
-                content: vec![diff, content(&format!("Edited {}", display_path(&app.cwd, &path)))],
-                text: format!("Edited {}", display_path(&app.cwd, &path)),
+                content: vec![diff, content(&format!("Edited {rel}"))],
+                text: format!("Edited {rel}"),
             })
+        }
+        "task_state" => {
+            let now = now_ms();
+            let text = {
+                let mut task = app.task.lock().await;
+                task.apply_update(args, now);
+                task.summary()
+            };
+            let text = clip(text, MAX_TOOL_BYTES);
+            Ok(ToolResult { content: vec![content(&text)], text })
+        }
+        "check" => {
+            let requirement = args["requirement"].as_str().unwrap_or_default().trim().to_string();
+            let command = args["command"].as_str().unwrap_or_default().trim().to_string();
+            anyhow::ensure!(!command.is_empty(), "check needs a command");
+            let timeout = args["timeout_secs"].as_u64().unwrap_or(120).clamp(1, 600);
+            let (passed, exit_code, output) = match command_run(&app.cwd, &command, timeout).await {
+                Ok(run) => (run.exit_code == Some(0), run.exit_code, run.text),
+                Err(e) => (false, None, format!("{e:#}")),
+            };
+            let now = now_ms();
+            let requirement_label = if requirement.is_empty() { "check".to_string() } else { requirement.clone() };
+            let mut task = app.task.lock().await;
+            let check = task.record_check(&requirement_label, &command, passed, exit_code, &output, now);
+            let evidence = task.evidence_status().to_string();
+            let missing = task.missing_requirements();
+            drop(task);
+            let label = if passed { "PASS" } else { "FAIL" };
+            let mut text = format!(
+                "{label} [{}] `{}`\n{}\nEvidence: {}\n",
+                check.requirement, check.command, output.trim(), evidence
+            );
+            if !missing.is_empty() {
+                text.push_str(&format!("Missing verified checks for: {}\n", missing.join("; ")));
+            }
+            if passed {
+                let text = clip(text, MAX_TOOL_BYTES);
+                Ok(ToolResult { content: vec![content(&text)], text })
+            } else {
+                Err(anyhow!("{}", clip(text, MAX_TOOL_BYTES)))
+            }
+        }
+        "remember" => {
+            let text = args["text"].as_str().unwrap_or_default();
+            anyhow::ensure!(!text.trim().is_empty(), "remember needs text");
+            anyhow::ensure!(!looks_like_secret(text), "do not store secrets, passwords or tokens in memory");
+            let source = app.session_id.lock().await.clone();
+            let added = {
+                let mut facts = app.memory.lock().await;
+                add_memory(&mut facts, args["kind"].as_str().unwrap_or("fact"), text, &source, now_ms())
+            };
+            if added {
+                app.save_memory().await;
+            }
+            let text = if added {
+                "Remembered for future sessions in this workspace."
+            } else {
+                "Already remembered."
+            }
+            .to_string();
+            Ok(ToolResult { content: vec![content(&text)], text })
+        }
+        "repo_map" => {
+            let text = repo_map_text(&app.cwd, args["path"].as_str().unwrap_or(".")).await?;
+            let text = clip(text, MAX_TOOL_BYTES);
+            Ok(ToolResult { content: vec![content(&text)], text })
+        }
+        "review_changes" => {
+            if app.reviews_used.load(SeqCst) >= MAX_REVIEWS_PER_TURN {
+                return Err(anyhow!("the per-turn review budget is spent; rely on checks and finish the task"));
+            }
+            app.reviews_used.fetch_add(1, SeqCst);
+            app.episode.lock().await.note_review(now_ms());
+            let text = review_changes(app, args["focus"].as_str().unwrap_or_default()).await?;
+            let text = clip(text, MAX_TOOL_BYTES);
+            Ok(ToolResult { content: vec![content(&text)], text })
+        }
+        "compact_context" => {
+            app.force_compact.store(true, SeqCst);
+            let text = "Older conversation history will be compacted mechanically at the next model round; original \
+messages are archived and task state and memory are preserved."
+                .to_string();
+            Ok(ToolResult { content: vec![content(&text)], text })
         }
         other => Err(anyhow!("unknown tool {other}")),
     }
@@ -1449,7 +1831,12 @@ fn display_path(cwd: &Path, path: &Path) -> String {
     path.strip_prefix(cwd).unwrap_or(path).display().to_string()
 }
 
-async fn command_output(cwd: &Path, command: &str, timeout_secs: u64) -> Result<String> {
+struct CommandRun {
+    text: String,
+    exit_code: Option<i32>,
+}
+
+async fn command_run(cwd: &Path, command: &str, timeout_secs: u64) -> Result<CommandRun> {
     let mut child = tokio::process::Command::new("sh");
     child
         .arg("-c")
@@ -1482,9 +1869,111 @@ async fn command_output(cwd: &Path, command: &str, timeout_secs: u64) -> Result<
     if !output.status.success() {
         text.push_str(&format!("\n(exit {})", output.status.code().unwrap_or(-1)));
     }
-    Ok(text)
+    Ok(CommandRun { text, exit_code: output.status.code() })
 }
 
+async fn command_output(cwd: &Path, command: &str, timeout_secs: u64) -> Result<String> {
+    Ok(command_run(cwd, command, timeout_secs).await?.text)
+}
+
+async fn repo_map_text(cwd: &Path, raw: &str) -> Result<String> {
+    let raw = raw.trim();
+    let root = if raw.is_empty() || raw == "." { cwd.to_path_buf() } else { resolve_path(cwd, raw) };
+    let files = tokio::task::spawn_blocking(move || collect_files(&root))
+        .await
+        .map_err(|e| anyhow!("repo map task: {e}"))??;
+    Ok(summarize_repo_map(files))
+}
+
+fn collect_files(root: &Path) -> Result<Vec<String>> {
+    anyhow::ensure!(root.is_dir(), "not a directory: {}", root.display());
+    let mut files = Vec::new();
+    let mut dirs = vec![PathBuf::new()];
+    while let Some(rel) = dirs.pop() {
+        let dir = if rel.as_os_str().is_empty() { root.to_path_buf() } else { root.join(&rel) };
+        let entries = std::fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))?;
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().to_string();
+            let child = if rel.as_os_str().is_empty() { PathBuf::from(&name) } else { rel.join(&name) };
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                if matches!(
+                    name.as_str(),
+                    ".git" | ".threadrun" | "target" | "node_modules" | ".venv" | "__pycache__" | "dist"
+                ) {
+                    continue;
+                }
+                dirs.push(child);
+            } else if kind.is_file() {
+                files.push(child.to_string_lossy().replace('\\', "/"));
+                if files.len() >= 4000 {
+                    files.sort();
+                    return Ok(files);
+                }
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+async fn review_changes(app: &App, focus: &str) -> Result<String> {
+    let model = std::env::var("THREADRUN_HARNESS_REVIEW_MODEL")
+        .ok()
+        .filter(|m| !m.trim().is_empty())
+        .unwrap_or(app.model.lock().await.clone());
+    let task = app.task.lock().await.summary();
+    let status = command_output(&app.cwd, "git status --short", 15).await.unwrap_or_default();
+    let stat = command_output(&app.cwd, "git diff --stat -- . ':(exclude).threadrun'", 15).await.unwrap_or_default();
+    let patch = command_output(&app.cwd, "git diff -- . ':(exclude).threadrun'", 20).await.unwrap_or_default();
+    let patch = clip(patch, MAX_REVIEW_DIFF);
+    let focus = clip_text(focus, 400);
+    let mut user = format!(
+        "Task state:\n{task}\n\nWorking tree status:\n{status}\n\nDiff stat:\n{stat}\n\nWorking tree diff:\n{patch}\n"
+    );
+    if !focus.is_empty() {
+        user.push_str(&format!("\nReviewer focus: {focus}\n"));
+    }
+    user.push_str(
+        "\nReview the work for concrete defects, missing requirement evidence, unsafe edits, test weakening and \
+unrelated churn. Report findings as a short list with file paths and why each matters. Do not rewrite the solution. \
+If there are no concrete findings, reply exactly: No findings.",
+    );
+    let body = json!({
+        "model": api_model(&model),
+        "messages": [
+            {"role": "system", "content": "You are an independent code reviewer. Findings must be specific and \
+actionable; do not speculate and do not approve the work."},
+            {"role": "user", "content": user},
+        ],
+        "stream": false,
+    });
+    let (base, key) = route(&model);
+    let url = format!("{base}/chat/completions");
+    let mut request = app.http.post(&url).json(&body);
+    if let Some(key) = key {
+        request = request.bearer_auth(key);
+    }
+    if base.contains("opencode.ai") {
+        request = request.header("x-opencode-session", format!("ses_{}", app.session_id.lock().await));
+    }
+    let response = tokio::time::timeout(Duration::from_secs(180), request.send())
+        .await
+        .map_err(|_| anyhow!("the reviewer timed out"))?
+        .with_context(|| format!("calling reviewer at {url}"))?;
+    let status = response.status();
+    if !status.is_success() {
+        let detail = response.text().await.unwrap_or_default();
+        return Err(anyhow!("the reviewer endpoint returned {status}: {}", friendly(&detail)));
+    }
+    let value: Value = response.json().await.context("reading the reviewer response")?;
+    let text = value["choices"][0]["message"]["content"].as_str().unwrap_or_default().trim().to_string();
+    if text.is_empty() {
+        return Ok("No findings (the reviewer returned no text).".into());
+    }
+    Ok(text)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1568,6 +2057,12 @@ mod tests {
                 "voxtral-tts": {"name": "Voxtral TTS", "tool_call": false,
                     "modalities": {"output": ["audio"]}}
             }},
+            "opencode-go": {"models": {
+                "deepseek-v4.1-flash": {"name": "DeepSeek V4.1 Flash", "tool_call": true,
+                    "modalities": {"output": ["text"]}, "limit": {"context": 1000000}},
+                "old-model": {"name": "Old Model", "tool_call": true, "status": "deprecated",
+                    "modalities": {"output": ["text"]}, "limit": {"context": 1000000}}
+            }},
             "openai": {"models": {
                 "gpt-4.1": {"name": "GPT-4.1", "tool_call": true,
                     "modalities": {"output": ["text"]}, "limit": {"context": 1000000}}
@@ -1578,6 +2073,81 @@ mod tests {
         assert_eq!(list[0].0, "mistral/ministral-8b-2512");
         assert_eq!(list[0].1, "Ministral 3 8B");
         assert_eq!(list[0].2, 262144);
+        let go = models_from_catalog(&catalog, &["opencode-go"]);
+        assert_eq!(go.len(), 1, "current Go models are listed and retired ones are left out: {go:?}");
+        assert_eq!(go[0].0, "opencode-go/deepseek-v4.1-flash");
         assert!(models_from_catalog(&catalog, &[]).is_empty());
+    }
+
+    #[test]
+    fn opencode_logins_use_api_keys_and_unexpired_oauth_tokens() {
+        let api = json!({"type": "api", "key": " oc-go-key "});
+        assert_eq!(login_token(&api, 100).as_deref(), Some("oc-go-key"));
+        let fresh = json!({"type": "oauth", "access": "access-token", "refresh": "r", "expires": 2_000});
+        assert_eq!(login_token(&fresh, 1_000).as_deref(), Some("access-token"));
+        let expired = json!({"type": "oauth", "access": "old-token", "refresh": "r", "expires": 1_000});
+        assert_eq!(login_token(&expired, 2_000), None);
+        let no_expiry = json!({"type": "oauth", "access": "token", "refresh": "r"});
+        assert_eq!(login_token(&no_expiry, 2_000).as_deref(), Some("token"));
+        let logins = |value: Value| value.as_object().unwrap().clone();
+        let go = logins(json!({"opencode-go": api}));
+        assert_eq!(opencode_login_token(&go, "opencode-go", 100).as_deref(), Some("oc-go-key"));
+        let console = logins(json!({"opencode": fresh}));
+        assert_eq!(opencode_login_token(&console, "opencode", 1_000).as_deref(), Some("access-token"));
+        assert_eq!(opencode_login_token(&console, "opencode-go", 1_000).as_deref(), Some("access-token"));
+        let zen = logins(json!({"opencode": {"type": "api", "key": "zen"}}));
+        assert_eq!(opencode_login_token(&zen, "opencode-go", 1_000), None, "a Zen key stays on Zen");
+    }
+
+    #[tokio::test]
+    async fn mechanical_compaction_archives_originals_and_keeps_task_state() {
+        let dir = std::env::temp_dir().join(format!(
+            "threadrun-harness-compact-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let app = App {
+            cwd: dir.clone(),
+            out: Arc::new(Mutex::new(BufWriter::new(tokio::io::stdout()))),
+            pending: Arc::new(Mutex::new(HashMap::new())),
+            next_id: Arc::new(AtomicU64::new(1)),
+            cancel: Arc::new(AtomicBool::new(false)),
+            session_id: Arc::new(Mutex::new("thr-test".into())),
+            model: Arc::new(Mutex::new("big-pickle".into())),
+            effort: Arc::new(Mutex::new("medium".into())),
+            history: Arc::new(Mutex::new((0..28).map(|i| {
+                json!({"role": if i % 2 == 0 { "user" } else { "assistant" }, "content": format!("message {i}")})
+            }).collect())),
+            tokens: Arc::new(AtomicU64::new(0)),
+            http: reqwest::Client::new(),
+            mcp: Arc::new(Mutex::new(Vec::new())),
+            mcp_tools: Arc::new(Mutex::new(HashMap::new())),
+            dynamic: Arc::new(Mutex::new(Vec::new())),
+            task: Arc::new(Mutex::new(TaskState::default())),
+            memory: Arc::new(Mutex::new(Vec::new())),
+            episode: Arc::new(Mutex::new(Episode::new("thr-test", "big-pickle", 1))),
+            force_compact: Arc::new(AtomicBool::new(false)),
+            reviews_used: Arc::new(AtomicU64::new(0)),
+            turn_tools: Arc::new(AtomicU64::new(0)),
+        };
+        app.task.lock().await.apply_update(&json!({"goal": "keep this goal", "requirements": ["test passes"]}), 1);
+        compact(&app, true).await;
+        let history = app.history.lock().await;
+        assert_eq!(history.len(), 24);
+        assert_eq!(history[0]["role"], "user", "the kept suffix starts at a user message");
+        assert_eq!(history[0]["content"], "message 4");
+        drop(history);
+        let archive = tokio::fs::read_to_string(dir.join(".threadrun/harness/sessions/thr-test.archive.jsonl"))
+            .await
+            .unwrap();
+        assert_eq!(archive.lines().count(), 4);
+        assert!(archive.contains("message 0"));
+        assert!(archive.contains("message 3"));
+        let episode = app.episode.lock().await.clone();
+        assert_eq!(episode.compactions, 1);
+        assert_eq!(episode.compacted_messages, 4);
+        assert!(app.task.lock().await.summary().contains("keep this goal"));
+        let _ = tokio::fs::remove_dir_all(&dir).await;
     }
 }

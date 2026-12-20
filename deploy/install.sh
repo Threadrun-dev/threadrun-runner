@@ -130,7 +130,12 @@ install -d -m 0750 -o root -g threadrun /etc/threadrun
 # Phone access settings survive reinstalls and updates.
 KEEP=$(grep -E '^(COMPOSE_PROFILES|THREADRUN_PHONE_URL|THREADRUN_PHONE_DOMAIN)=' /etc/threadrun/runner.env 2>/dev/null || true)
 # Local models stay off unless this runner already had the model host on, or the app asks for it with TR_MODELS.
-OLD_OLLAMA_URL=$(sed -n 's/^THREADRUN_OLLAMA_URL=//p' /etc/threadrun/runner.env 2>/dev/null | tail -n 1)
+# The file only exists after a first install: reading it must not fail a fresh one (pipefail turns a missing file
+# in a pipeline into an error that aborts the installer).
+OLD_OLLAMA_URL=
+if [ -f /etc/threadrun/runner.env ]; then
+  OLD_OLLAMA_URL=$(sed -n 's/^THREADRUN_OLLAMA_URL=//p' /etc/threadrun/runner.env)
+fi
 
 step "Configure the systemd service"
 COMPOSE="/usr/bin/docker compose -p threadrun -f /opt/threadrun/compose.yaml --env-file /etc/threadrun/runner.env"
@@ -214,7 +219,7 @@ for v in $(docker volume ls -qf dangling=true 2>/dev/null); do
 done
 command -v apt-get >/dev/null 2>&1 && apt-get clean >/dev/null 2>&1 || true
 journalctl --vacuum-size=20M >/dev/null 2>&1 || true
-free_mb=$(df -Pm /var/lib/docker 2>/dev/null | awk 'NR==2 {print $4}')
+free_mb=$(df -Pm /var/lib/docker 2>/dev/null | awk 'NR==2 {print $4}' || true)
 need=3072
 for lang in $(echo "${TR_TOOLCHAINS:-}" | tr ',' ' '); do [ -n "$lang" ] && need=$((need + 1400)); done
 if [ -n "$free_mb" ] && [ "$free_mb" -lt 3072 ]; then
@@ -233,7 +238,7 @@ if [ -n "$free_mb" ] && [ "$free_mb" -lt 3072 ]; then
     for _ in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 1; done
     sleep 10
     docker image prune -af >/dev/null 2>&1 || true
-    free_mb=$(df -Pm /var/lib/docker 2>/dev/null | awk 'NR==2 {print $4}')
+    free_mb=$(df -Pm /var/lib/docker 2>/dev/null | awk 'NR==2 {print $4}' || true)
   fi
 fi
 if [ -n "$free_mb" ] && [ "$free_mb" -lt "$need" ] && ! docker image inspect "$TR_SANDBOX_IMAGE" >/dev/null 2>&1; then
@@ -272,7 +277,7 @@ for lang in $(echo "${TR_TOOLCHAINS:-}" | tr ',' ' '); do
   [ -n "$lang" ] || continue
   img=$(toolchain_image "$lang")
   if ! docker image inspect "$img" >/dev/null 2>&1; then
-    free_mb=$(df -Pm /var/lib/docker 2>/dev/null | awk 'NR==2 {print $4}')
+    free_mb=$(df -Pm /var/lib/docker 2>/dev/null | awk 'NR==2 {print $4}' || true)
     if [ -n "${free_mb:-}" ] && [ "$free_mb" -lt 3500 ]; then
       echo "   skipping $lang: about 1.4 GB is needed and ${free_mb} MB is free. Apply it again after freeing space."
       continue
@@ -330,7 +335,7 @@ fi
 have=
 if [ "$models" = 1 ]; then
   docker image inspect ollama/ollama:latest >/dev/null 2>&1 && have=1
-  free_mb=$(df -Pm /var/lib/docker 2>/dev/null | awk 'NR==2 {print $4}')
+  free_mb=$(df -Pm /var/lib/docker 2>/dev/null | awk 'NR==2 {print $4}' || true)
   if [ "${TR_MODELS:-}" = 1 ]; then
     # Someone picked a model: the model host (when it isn't here yet), the model's weights and the runner's reserve
     # must all fit, so a download can never fill the disk as it did before this check existed.

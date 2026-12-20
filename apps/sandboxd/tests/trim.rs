@@ -10,7 +10,8 @@ fn shortens_only_output_that_goes_straight_to_the_agent() {
     std::fs::create_dir_all(&shims).unwrap();
     std::fs::create_dir_all(&files).unwrap();
     std::fs::write(files.join("a.txt"), "hello").unwrap();
-    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_threadrun-trim"), shims.join("ls")).unwrap();
+    let trim = std::env::var("CARGO_BIN_EXE_threadrun-trim").expect("the trim binary");
+    std::os::unix::fs::symlink(trim, shims.join("ls")).unwrap();
     // A fixed system path after the shims: inheriting the developer's PATH can pick up another shim for `ls`
     // (for example a toolchain manager's), and the test would then run the wrong binary.
     let path = format!("{}:/usr/local/bin:/usr/bin:/bin", shims.display());

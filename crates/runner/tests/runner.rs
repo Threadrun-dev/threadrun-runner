@@ -5,7 +5,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 async fn start(start_seq: u64) -> (Runner, UnboundedReceiver<Event>) {
     let (tx, rx) = unbounded_channel();
-    let cmd = vec![env!("CARGO_BIN_EXE_fake-agent").to_string()];
+    let cmd = vec![std::env::var("CARGO_BIN_EXE_fake-agent").expect("the fake agent binary")];
     let options = vec![("model".to_string(), "smart".to_string())];
     let launch = Launch { cmd, cwd: ".".into(), options, ..Default::default() };
     let runner = Runner::spawn(Id::new("t1").unwrap(), launch, start_seq, tx).await.unwrap();
@@ -28,7 +28,7 @@ async fn turn(rx: &mut UnboundedReceiver<Event>) -> Vec<Event> {
 #[tokio::test]
 async fn models_and_modes_work_as_config_options() {
     let (tx, mut rx) = unbounded_channel();
-    let cmd = vec![env!("CARGO_BIN_EXE_fake-agent").to_string()];
+    let cmd = vec![std::env::var("CARGO_BIN_EXE_fake-agent").expect("the fake agent binary")];
     let options = vec![("model".to_string(), "smart".to_string())];
     let env = vec![("FAKE_ACP_LEGACY".to_string(), "1".to_string())];
     let launch = Launch { cmd, cwd: ".".into(), options, env, ..Default::default() };
@@ -49,7 +49,7 @@ async fn models_and_modes_work_as_config_options() {
 #[tokio::test]
 async fn a_model_missing_from_the_first_catalog_is_retried() {
     let (tx, mut rx) = unbounded_channel();
-    let cmd = vec![env!("CARGO_BIN_EXE_fake-agent").to_string()];
+    let cmd = vec![std::env::var("CARGO_BIN_EXE_fake-agent").expect("the fake agent binary")];
     let options = vec![("model".to_string(), "smart".to_string())];
     let env = vec![("FAKE_ACP_SLOW_MODEL".to_string(), "2".to_string())];
     let launch = Launch { cmd, cwd: ".".into(), options, env, ..Default::default() };
@@ -189,7 +189,7 @@ async fn context_fill_survives_missing_reports_until_compaction() {
 #[tokio::test]
 async fn options_the_model_does_not_offer_are_skipped_not_fatal() {
     let (tx, mut rx) = unbounded_channel();
-    let cmd = vec![env!("CARGO_BIN_EXE_fake-agent").to_string()];
+    let cmd = vec![std::env::var("CARGO_BIN_EXE_fake-agent").expect("the fake agent binary")];
     // Effort listed before the model, with a value this model doesn't offer (as a stale "none" would be).
     let options = vec![("effort".to_string(), "none".to_string()), ("model".to_string(), "smart".to_string())];
     let launch = Launch { cmd, cwd: ".".into(), options, ..Default::default() };
@@ -231,7 +231,7 @@ async fn internal_errors_and_exits_mark_the_harness_broken() {
 #[tokio::test]
 async fn a_restarted_agent_reloads_its_session_without_replaying_or_rebilling_it() {
     let launch = |resume| {
-        let cmd = vec![env!("CARGO_BIN_EXE_fake-agent").to_string()];
+        let cmd = vec![std::env::var("CARGO_BIN_EXE_fake-agent").expect("the fake agent binary")];
         let env = vec![("FAKE_ACP_LOAD".to_string(), "1".to_string())];
         Launch { cmd, cwd: ".".into(), env, resume, ..Default::default() }
     };
