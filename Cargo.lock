@@ -6888,22 +6888,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "threadrun-cli"
-version = "3.12.0"
-dependencies = [
- "anyhow",
- "dirs 7.0.0",
- "keyring",
- "serde",
- "serde_json",
- "threadrun-core",
- "threadrun-runner",
- "tokio",
-]
-
-[[package]]
 name = "threadrun-core"
-version = "3.12.0"
+version = "3.13.0"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -6916,7 +6902,7 @@ dependencies = [
 
 [[package]]
 name = "threadrun-desktop"
-version = "3.12.0"
+version = "3.13.0"
 dependencies = [
  "bollard",
  "dirs 7.0.0",
@@ -6945,7 +6931,7 @@ dependencies = [
 
 [[package]]
 name = "threadrun-harness"
-version = "3.12.0"
+version = "3.13.0"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -6957,7 +6943,7 @@ dependencies = [
 
 [[package]]
 name = "threadrun-license-admin"
-version = "3.12.0"
+version = "3.13.0"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -6973,7 +6959,7 @@ dependencies = [
 
 [[package]]
 name = "threadrun-runner"
-version = "3.12.0"
+version = "3.13.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6985,7 +6971,7 @@ dependencies = [
 
 [[package]]
 name = "threadrun-sandboxd"
-version = "3.12.0"
+version = "3.13.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -7000,7 +6986,7 @@ dependencies = [
 
 [[package]]
 name = "threadrun-server"
-version = "3.12.0"
+version = "3.13.0"
 dependencies = [
  "anyhow",
  "async-trait",

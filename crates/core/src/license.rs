@@ -222,6 +222,25 @@ mod tests {
     }
 
     #[test]
+    fn legacy_agency_team_and_studio_claims_still_verify() {
+        let key = SigningKey::from_bytes(&[7u8; 32]);
+        let site = "0123456789abcdef";
+        for (id, name) in [
+            ("agency", "Agency (legacy, monthly)"),
+            ("agency_plus", "Agency+ (legacy, monthly)"),
+            ("team", "Team (legacy)"),
+            ("studio", "Studio (one-time)"),
+        ] {
+            let mut c = claims(site);
+            c.plan_id = id.into();
+            c.plan_name = name.into();
+            c.features = vec!["desktop_egress".into(), "client_reports".into()];
+            let issued = issue(&c, &key).unwrap();
+            assert_eq!(verify(&issued, site, c.iat_ms, &vendor(&key)).unwrap().plan_id, id);
+        }
+    }
+
+    #[test]
     fn unknown_claims_and_wrong_kids_fail_closed() {
         let key = SigningKey::from_bytes(&[7u8; 32]);
         let c = claims("0123456789abcdef");

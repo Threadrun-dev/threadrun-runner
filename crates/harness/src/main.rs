@@ -1026,7 +1026,7 @@ async fn run() -> Result<()> {
     if std::env::args().any(|a| a == "--help" || a == "-h") {
         println!(
             "threadrun-harness {}: Threadrun's built-in ACP agent.\n\
-             It speaks JSON-RPC over stdio and is started by Threadrun; run `thr` to use it in a terminal.\n\
+             It speaks JSON-RPC over stdio and is started by Threadrun and the desktop app.\n\
              THREADRUN_HARNESS_MODEL, THREADRUN_HARNESS_BASE_URL and OPENCODE_API_KEY configure it.",
             env!("CARGO_PKG_VERSION")
         );
