@@ -163,8 +163,10 @@ fn main() {
                     continue;
                 }
                 update(json!({"sessionUpdate": "plan", "entries": [{"content": "echo", "status": "in_progress"}]}));
+                let answer =
+                    if text.contains("SIMULATE_QUIET") { "[quiet]".to_string() } else { format!("echo: {text}") };
                 update(
-                    json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": format!("echo: {text}")}}),
+                    json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": answer}}),
                 );
                 update(
                     json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "fake tool", "kind": "execute",

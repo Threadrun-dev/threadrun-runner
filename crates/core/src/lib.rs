@@ -513,6 +513,41 @@ pub enum Cmd {
     SetOpenConnector {
         key: Option<String>,
     },
+    /// The persistent state of a teammate: goals, buffer notes, schedules and recent activity. Answered with
+    /// `Msg::TeammateBrain`.
+    TeammateBrain {
+        teammate: Id,
+    },
+    /// Save or update a teammate goal. The slug identifies it.
+    SaveTeammateGoal {
+        teammate: Id,
+        goal: TeammateGoal,
+    },
+    /// Delete a teammate goal by slug.
+    DeleteTeammateGoal {
+        teammate: Id,
+        slug: String,
+    },
+    /// Save or update a teammate schedule (heartbeat, dreaming, check-in or recurring task). Answered with
+    /// `Msg::TeammateBrain`.
+    SaveTeammateSchedule {
+        teammate: Id,
+        schedule: TeammateSchedule,
+    },
+    /// Cancel and remove a teammate schedule.
+    DeleteTeammateSchedule {
+        teammate: Id,
+        id: Id,
+    },
+    /// Send a message to a teammate: delivered to the run in progress, or started as a run when idle.
+    SteerTeammate {
+        teammate: Id,
+        text: String,
+    },
+    /// Consolidate a teammate's memory now, as a dreaming run.
+    ConsolidateTeammate {
+        teammate: Id,
+    },
 }
 
 /// One stage of a [`Cmd::MergeStages`]: its own commit and whether its changes go into the merge.
@@ -578,6 +613,77 @@ pub struct Teammate {
     pub industry: String,
     pub template: String,
     pub created_ms: u64,
+}
+
+/// A goal a teammate works toward across runs: an outcome, its completion criteria, where it stands and the
+/// next step. The heartbeat advances active goals; recurring work keeps its own schedule instead.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TeammateGoal {
+    pub slug: String,
+    /// `active`, `paused`, `completed` or `abandoned`.
+    pub status: String,
+    pub outcome: String,
+    pub criteria: String,
+    pub current: String,
+    pub next_step: String,
+    pub created_ms: u64,
+    pub updated_ms: u64,
+    pub source_run: Option<Id>,
+}
+
+/// One dated, sourced note in a teammate's memory buffer, waiting to be consolidated into durable facts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TeammateNote {
+    pub id: Id,
+    pub at_ms: u64,
+    /// `feedback`, `discovery`, `outcome`, `decision`, `correction`, `seed`…
+    pub kind: String,
+    pub text: String,
+    pub source_run: Option<Id>,
+    pub source_thread: Option<Id>,
+    pub who: Option<String>,
+    /// `pending` in the buffer, `consolidated` after dreaming saved it into durable facts.
+    pub status: String,
+}
+
+/// A teammate-owned wake schedule: heartbeat, dreaming, one-time check-in or recurring task/playbook.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TeammateSchedule {
+    pub id: Id,
+    /// `heartbeat`, `dreaming`, `checkin`, `task` or `playbook`.
+    pub kind: String,
+    pub prompt: String,
+    /// `agent` or the name of the person who asked.
+    pub owner: String,
+    /// `active`, `paused`, `done` or `cancelled`.
+    pub status: String,
+    pub due_ms: u64,
+    pub every_minutes: Option<u32>,
+    pub cron: Option<String>,
+    pub tz: Option<String>,
+    pub playbook: Option<String>,
+    pub created_ms: u64,
+    pub last_ms: Option<u64>,
+}
+
+/// One line in a teammate's activity and proactivity log.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TeammateActivity {
+    pub id: Id,
+    pub at_ms: u64,
+    /// `goal`, `schedule`, `user`, `offer`, `quiet`, `suppressed`, `outcome`…
+    pub kind: String,
+    pub text: String,
+}
+
+/// A teammate's persistent state, as Configure brain shows it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TeammateBrain {
+    pub teammate: Id,
+    pub goals: Vec<TeammateGoal>,
+    pub notes: Vec<TeammateNote>,
+    pub schedules: Vec<TeammateSchedule>,
+    pub activity: Vec<TeammateActivity>,
 }
 
 /// Control plane → client.
@@ -745,6 +851,12 @@ pub enum Msg {
     /// Whether an OpenConnector account is connected to this runner.
     OpenConnector {
         connected: bool,
+    },
+    /// A teammate's persistent state: goals, buffer notes, schedules and activity; the reply to `Cmd::TeammateBrain`
+    /// and after schedule or goal changes.
+    TeammateBrain {
+        teammate: Id,
+        brain: TeammateBrain,
     },
 }
 
