@@ -1909,6 +1909,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "98de4bbd547a563b716d8dfa9aad1cb19bfab00f4fa09a6a4ed21dbcf44ce9c4"
 
 [[package]]
+name = "float_next_after"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8bf7cc16383c4b8d58b9905a8509f02926ce3058053c056376248d958c9df1e8"
+
+[[package]]
 name = "fnv"
 version = "1.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2972,6 +2978,7 @@ dependencies = [
  "image",
  "kamadak-exif",
  "log",
+ "lyon_path",
  "raw-window-handle",
  "rustc-hash 2.1.3",
  "thiserror 2.0.21",
@@ -3057,6 +3064,7 @@ dependencies = [
  "iced_debug",
  "iced_graphics",
  "log",
+ "lyon",
  "resvg",
  "rustc-hash 2.1.3",
  "thiserror 2.0.21",
@@ -3688,6 +3696,58 @@ name = "lru-slab"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
+
+[[package]]
+name = "lyon"
+version = "1.0.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bd0578bdecb7d6d88987b8b2b1e3a4e2f81df9d0ece1078623324a567904e7b7"
+dependencies = [
+ "lyon_algorithms",
+ "lyon_tessellation",
+]
+
+[[package]]
+name = "lyon_algorithms"
+version = "1.0.22"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f3a6b9d4e8b48acd531fbf1241ad9b270df6e60b6b92bdea1469f4f40899d805"
+dependencies = [
+ "lyon_path",
+ "num-traits",
+]
+
+[[package]]
+name = "lyon_geom"
+version = "1.0.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d82dd26aa4dc0b5b70b9115de59824842bcb43cf4a28e1b1e6d0ad148c93f93e"
+dependencies = [
+ "arrayvec",
+ "euclid",
+ "num-traits",
+]
+
+[[package]]
+name = "lyon_path"
+version = "1.0.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c463f9c428b7fc5ec885dcd39ce4aa61e29111d0e33483f6f98c74e89d8621e"
+dependencies = [
+ "lyon_geom",
+ "num-traits",
+]
+
+[[package]]
+name = "lyon_tessellation"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd4872650e70dc907dd4f7ebc449d7d657a0d2658e423b2e724970870bbbf75b"
+dependencies = [
+ "float_next_after",
+ "lyon_path",
+ "num-traits",
+]
 
 [[package]]
 name = "mac"
@@ -6889,7 +6949,7 @@ dependencies = [
 
 [[package]]
 name = "threadrun-core"
-version = "3.13.0"
+version = "3.14.0"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -6902,7 +6962,7 @@ dependencies = [
 
 [[package]]
 name = "threadrun-desktop"
-version = "3.13.0"
+version = "3.14.0"
 dependencies = [
  "bollard",
  "dirs 7.0.0",
@@ -6931,7 +6991,7 @@ dependencies = [
 
 [[package]]
 name = "threadrun-harness"
-version = "3.13.0"
+version = "3.14.0"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -6943,7 +7003,7 @@ dependencies = [
 
 [[package]]
 name = "threadrun-license-admin"
-version = "3.13.0"
+version = "3.14.0"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -6959,7 +7019,7 @@ dependencies = [
 
 [[package]]
 name = "threadrun-runner"
-version = "3.13.0"
+version = "3.14.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6971,7 +7031,7 @@ dependencies = [
 
 [[package]]
 name = "threadrun-sandboxd"
-version = "3.13.0"
+version = "3.14.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6986,7 +7046,7 @@ dependencies = [
 
 [[package]]
 name = "threadrun-server"
-version = "3.13.0"
+version = "3.14.0"
 dependencies = [
  "anyhow",
  "async-trait",

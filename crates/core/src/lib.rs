@@ -548,6 +548,19 @@ pub enum Cmd {
     ConsolidateTeammate {
         teammate: Id,
     },
+    /// Reporting lines for the org chart; answered with `Msg::TeammateOrg`.
+    TeammateOrg,
+    /// Set who a teammate reports to in the org chart. `None` makes it a root. Answered with `Msg::TeammateOrg`.
+    SetTeammateManager {
+        teammate: Id,
+        manager: Option<Id>,
+    },
+    /// Pause or resume a teammate's schedules without deleting its memory, goals or history. Answered with
+    /// `Msg::Teammates`.
+    SetTeammateActive {
+        teammate: Id,
+        active: bool,
+    },
 }
 
 /// One stage of a [`Cmd::MergeStages`]: its own commit and whether its changes go into the merge.
@@ -613,6 +626,13 @@ pub struct Teammate {
     pub industry: String,
     pub template: String,
     pub created_ms: u64,
+}
+
+/// A teammate's place in the org chart: who it reports to. `None` means it is a root and reports to the owner.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TeammateLink {
+    pub teammate: Id,
+    pub manager: Option<Id>,
 }
 
 /// A goal a teammate works toward across runs: an outcome, its completion criteria, where it stands and the
@@ -858,6 +878,8 @@ pub enum Msg {
         teammate: Id,
         brain: TeammateBrain,
     },
+    /// Reporting lines for the org chart; reply to `Cmd::TeammateOrg` and sent after manager or deletion changes.
+    TeammateOrg(Vec<TeammateLink>),
 }
 
 /// Automatic context compaction: after a turn fills the context to `percent`, the runner asks the harness to
