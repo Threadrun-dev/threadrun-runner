@@ -150,10 +150,8 @@ impl App {
     }
 
     fn safe_session(session: &str) -> String {
-        let cleaned: String = session
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-            .collect();
+        let cleaned: String =
+            session.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
         if cleaned.is_empty() { "session".into() } else { cleaned }
     }
 
@@ -603,8 +601,7 @@ fn opencode_auth_path() -> Option<PathBuf> {
 
 /// The token in one OpenCode login: an API key, or an unexpired OAuth access token. Free models need none.
 fn login_token(entry: &Value, now: u64) -> Option<String> {
-    let text =
-        |value: &Value| value.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+    let text = |value: &Value| value.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
     if let Some(key) = text(&entry["key"]) {
         return Some(key);
     }
@@ -622,8 +619,7 @@ fn login_token(entry: &Value, now: u64) -> Option<String> {
 /// The token for an OpenCode provider in its stored logins. A Console OAuth sign-in under `opencode` also unlocks
 /// the Go endpoint; a plain Zen key stays on Zen. Free models need none.
 fn opencode_login_token(logins: &serde_json::Map<String, Value>, provider: &str, now: u64) -> Option<String> {
-    let names: &[&str] =
-        if provider == "opencode-go" { &["opencode-go"] } else { &["opencode", "opencode-zen"] };
+    let names: &[&str] = if provider == "opencode-go" { &["opencode-go"] } else { &["opencode", "opencode-zen"] };
     if let Some(token) = names.iter().find_map(|name| logins.get(*name).and_then(|v| login_token(v, now))) {
         return Some(token);
     }
@@ -815,8 +811,7 @@ fn models_from_catalog(catalog: &Value, available: &[&str]) -> Vec<(String, Stri
 async fn discover(app: &App) {
     let overridden = std::env::var("THREADRUN_HARNESS_BASE_URL").ok().is_some_and(|v| !v.trim().is_empty());
     if std::env::var_os("THREADRUN_HARNESS_OFFLINE").is_none() && !overridden {
-        let available: Vec<&'static str> =
-            PROVIDERS.iter().map(|p| p.id).filter(|id| key_for(id).is_some()).collect();
+        let available: Vec<&'static str> = PROVIDERS.iter().map(|p| p.id).filter(|id| key_for(id).is_some()).collect();
         if !available.is_empty()
             && let Ok(catalog) = models_dev().await
         {
@@ -1185,9 +1180,7 @@ async fn handle(app: &App, msg: Value) {
                     Ok(usage) => {
                         (if cancelled { "cancelled" } else { "end_turn" }, usage.input, usage.output, usage.tools)
                     }
-                    Err(_) => {
-                        (if cancelled { "cancelled" } else { "error" }, 0, 0, app.turn_tools.load(SeqCst) as u32)
-                    }
+                    Err(_) => (if cancelled { "cancelled" } else { "error" }, 0, 0, app.turn_tools.load(SeqCst) as u32),
                 };
                 match result {
                     Ok(usage) => {
@@ -1711,10 +1704,7 @@ async fn run_tool(app: &App, name: &str, args: &Value) -> Result<ToolResult> {
             let now = now_ms();
             app.task.lock().await.record_file(&rel, now);
             app.episode.lock().await.note_file(&rel, now);
-            Ok(ToolResult {
-                content: vec![diff, content(&format!("Wrote {rel}"))],
-                text: format!("Wrote {rel}"),
-            })
+            Ok(ToolResult { content: vec![diff, content(&format!("Wrote {rel}"))], text: format!("Wrote {rel}") })
         }
         "edit_file" => {
             let path = resolve_path(&app.cwd, args["path"].as_str().unwrap_or_default());
@@ -1731,10 +1721,7 @@ async fn run_tool(app: &App, name: &str, args: &Value) -> Result<ToolResult> {
             let now = now_ms();
             app.task.lock().await.record_file(&rel, now);
             app.episode.lock().await.note_file(&rel, now);
-            Ok(ToolResult {
-                content: vec![diff, content(&format!("Edited {rel}"))],
-                text: format!("Edited {rel}"),
-            })
+            Ok(ToolResult { content: vec![diff, content(&format!("Edited {rel}"))], text: format!("Edited {rel}") })
         }
         "task_state" => {
             let now = now_ms();
@@ -1765,7 +1752,10 @@ async fn run_tool(app: &App, name: &str, args: &Value) -> Result<ToolResult> {
             let label = if passed { "PASS" } else { "FAIL" };
             let mut text = format!(
                 "{label} [{}] `{}`\n{}\nEvidence: {}\n",
-                check.requirement, check.command, output.trim(), evidence
+                check.requirement,
+                check.command,
+                output.trim(),
+                evidence
             );
             if !missing.is_empty() {
                 text.push_str(&format!("Missing verified checks for: {}\n", missing.join("; ")));
@@ -1789,12 +1779,8 @@ async fn run_tool(app: &App, name: &str, args: &Value) -> Result<ToolResult> {
             if added {
                 app.save_memory().await;
             }
-            let text = if added {
-                "Remembered for future sessions in this workspace."
-            } else {
-                "Already remembered."
-            }
-            .to_string();
+            let text = if added { "Remembered for future sessions in this workspace." } else { "Already remembered." }
+                .to_string();
             Ok(ToolResult { content: vec![content(&text)], text })
         }
         "repo_map" => {
@@ -1944,7 +1930,7 @@ If there are no concrete findings, reply exactly: No findings.",
         "model": api_model(&model),
         "messages": [
             {"role": "system", "content": "You are an independent code reviewer. Findings must be specific and \
-actionable; do not speculate and do not approve the work."},
+    actionable; do not speculate and do not approve the work."},
             {"role": "user", "content": user},
         ],
         "stream": false,
@@ -2101,11 +2087,7 @@ mod tests {
 
     #[tokio::test]
     async fn mechanical_compaction_archives_originals_and_keeps_task_state() {
-        let dir = std::env::temp_dir().join(format!(
-            "threadrun-harness-compact-{}-{}",
-            std::process::id(),
-            now_ms()
-        ));
+        let dir = std::env::temp_dir().join(format!("threadrun-harness-compact-{}-{}", std::process::id(), now_ms()));
         tokio::fs::create_dir_all(&dir).await.unwrap();
         let app = App {
             cwd: dir.clone(),
@@ -2138,9 +2120,8 @@ mod tests {
         assert_eq!(history[0]["role"], "user", "the kept suffix starts at a user message");
         assert_eq!(history[0]["content"], "message 4");
         drop(history);
-        let archive = tokio::fs::read_to_string(dir.join(".threadrun/harness/sessions/thr-test.archive.jsonl"))
-            .await
-            .unwrap();
+        let archive =
+            tokio::fs::read_to_string(dir.join(".threadrun/harness/sessions/thr-test.archive.jsonl")).await.unwrap();
         assert_eq!(archive.lines().count(), 4);
         assert!(archive.contains("message 0"));
         assert!(archive.contains("message 3"));

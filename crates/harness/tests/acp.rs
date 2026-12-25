@@ -123,7 +123,7 @@ fn session_new_is_followed_by_a_catalog_update_even_when_nothing_changed() {
     let mut lines = BufReader::new(stdout).lines();
     send(&mut stdin, json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}));
     let mut answered = false;
-    while let Some(line) = lines.next() {
+    for line in lines.by_ref() {
         let v: Value = serde_json::from_str(&line.expect("read")).expect("json");
         if v["id"] == 1 {
             answered = true;
@@ -311,12 +311,8 @@ fn records_evidence_memory_and_task_state_over_acp() {
     assert_eq!(state["task"]["checks"][0]["passed"], true);
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 4);
-    let tools: Vec<&str> = requests[0]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|tool| tool["function"]["name"].as_str())
-        .collect();
+    let tools: Vec<&str> =
+        requests[0]["tools"].as_array().unwrap().iter().filter_map(|tool| tool["function"]["name"].as_str()).collect();
     for expected in ["task_state", "check", "remember", "repo_map", "review_changes", "compact_context"] {
         assert!(tools.contains(&expected), "missing tool {expected}: {tools:?}");
     }

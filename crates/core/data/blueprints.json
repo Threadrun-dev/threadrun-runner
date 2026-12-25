@@ -1,0 +1,3081 @@
+[
+  {
+    "id": "b2b-saas-issue-to-pr-incident-postmortem",
+    "version": 1,
+    "industry": "b2b_saas",
+    "complexity": "multi_factory_org",
+    "process_name": "Issue-to-PR & Incident-to-Postmortem",
+    "process_stages": [
+      {
+        "name": "Intake & Triage",
+        "entry_criteria": "A new bug report, feature request or failed pipeline arrives with a linked issue or incident.",
+        "completion_criteria": "The request is classified, reproduced, scoped and routed with an owner and acceptance criteria.",
+        "escalation_sla": "Route Sev1 incidents to the on-call human gate within 10 minutes."
+      },
+      {
+        "name": "Implementation & Review",
+        "entry_criteria": "A triaged ticket carries acceptance criteria and a target repository.",
+        "completion_criteria": "A pull request is open, tested, reviewed and ready for human merge approval.",
+        "escalation_sla": "Escalate a stalled review to the engineering manager within 4 business hours."
+      },
+      {
+        "name": "Release & Verify",
+        "entry_criteria": "A reviewed pull request is approved for merge by a person.",
+        "completion_criteria": "The change passes CI, canary checks and the release checklist with evidence attached.",
+        "escalation_sla": "Roll back and page the release owner within 15 minutes of a failed canary."
+      },
+      {
+        "name": "Postmortem & Follow-through",
+        "entry_criteria": "An incident is mitigated and monitoring has been stable for 30 minutes.",
+        "completion_criteria": "A blameless postmortem with action items is published and tracked to closure.",
+        "escalation_sla": "Publish the postmortem draft within 48 hours of mitigation."
+      }
+    ],
+    "nodes": [
+      {
+        "id": "scope-engineering",
+        "kind": "group_scope",
+        "name": "Engineering Department",
+        "client": null,
+        "budget_share_pct": 0.0,
+        "input_artifacts": [],
+        "output_artifacts": [],
+        "required_integrations": [],
+        "egress_template": [],
+        "kpi_targets": [],
+        "stages": []
+      },
+      {
+        "id": "gate-em",
+        "kind": "human_gate",
+        "name": "Engineering Manager / Staff Owner",
+        "role": "Admin",
+        "parent": null,
+        "forbidden_agent_actions": [
+          "Merge or push to protected GitHub branches",
+          "Rotate production secrets or deploy keys",
+          "Post external status-page updates",
+          "Approve a production rollback outside the on-call window"
+        ],
+        "budget_share_pct": 0.0,
+        "input_artifacts": [],
+        "output_artifacts": [],
+        "required_integrations": [],
+        "egress_template": [],
+        "kpi_targets": [],
+        "stages": []
+      },
+      {
+        "id": "factory-delivery",
+        "kind": "factory",
+        "name": "Delivery Factory",
+        "parent": "scope-engineering",
+        "stages": [
+          "Intake & Triage",
+          "Implementation",
+          "Review"
+        ],
+        "budget_share_pct": 0.0,
+        "input_artifacts": [],
+        "output_artifacts": [],
+        "required_integrations": [],
+        "egress_template": [],
+        "kpi_targets": []
+      },
+      {
+        "id": "factory-sre",
+        "kind": "factory",
+        "name": "SRE Factory",
+        "parent": "scope-engineering",
+        "stages": [
+          "Incident Correlation",
+          "Postmortem"
+        ],
+        "budget_share_pct": 0.0,
+        "input_artifacts": [],
+        "output_artifacts": [],
+        "required_integrations": [],
+        "egress_template": [],
+        "kpi_targets": []
+      },
+      {
+        "id": "triage-engineer",
+        "kind": "teammate",
+        "name": "Intake & Triage Engineer",
+        "parent": "factory-delivery",
+        "role_title": "Intake & Triage Engineer",
+        "job_brief": "Reproduce incoming issue reports, classify severity, link duplicates and write acceptance criteria before any code changes.",
+        "input_artifacts": [
+          "New Issue Queue",
+          "Failed Pipeline Logs",
+          "Service Ownership Map"
+        ],
+        "output_artifacts": [
+          "Triage Ticket",
+          "Reproduction Steps",
+          "Acceptance Criteria"
+        ],
+        "precheck_script_spec": "Run only when new issues or failed pipelines have arrived since the last cursor; exit with wakeAgent false when the queue is unchanged and no Sev1 label is open.",
+        "required_integrations": [
+          {
+            "name": "GitHub Issues",
+            "scope": "write",
+            "live_browser": false
+          },
+          {
+            "name": "GitHub Actions Logs",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "Sentry Error Stream",
+            "scope": "read",
+            "live_browser": false
+          }
+        ],
+        "egress_template": [
+          "api.github.com",
+          "github.com",
+          "sentry.io"
+        ],
+        "memory_policy": {
+          "remember_rules": [
+            "Remember triage decisions, duplicate links and confirmed severity rules for each service.",
+            "Remember reproduction steps that required environment-specific setup."
+          ],
+          "buffer_rules": [
+            "Buffer raw stack traces and CI log excerpts with their issue links."
+          ],
+          "never_store": [
+            "Never store GitHub tokens, customer payloads, PII from error reports or full production logs."
+          ]
+        },
+        "honesty": {
+          "default_harness": "codex",
+          "model": "gpt-5",
+          "tool_permission_note": "Codex asks before shell commands and file edits; approve each gated action in the app.",
+          "mcp_note": "MCP calls run outside agent tool-permission prompt rules."
+        },
+        "budget_share_pct": 10,
+        "kpi_targets": [
+          {
+            "name": "Triage time for Sev1",
+            "target": "Under 15 minutes"
+          },
+          {
+            "name": "Duplicate issue rate linked",
+            "target": "Above 80%"
+          }
+        ],
+        "stages": []
+      },
+      {
+        "id": "impl-workers",
+        "kind": "swarm_pool",
+        "name": "Implementation Worker Pool",
+        "parent": "factory-delivery",
+        "role_title": "Implementation Engineer",
+        "job_brief": "Implement scoped tickets on isolated branches, write tests and open a pull request for a person to merge.",
+        "input_artifacts": [
+          "Triage Ticket",
+          "Acceptance Criteria",
+          "Repository Checkout"
+        ],
+        "output_artifacts": [
+          "Pull Request",
+          "Test Report",
+          "Implementation Notes"
+        ],
+        "precheck_script_spec": "Skip implementation when no assigned ticket is ready and the base branch has no new commits.",
+        "required_integrations": [
+          {
+            "name": "GitHub Repositories",
+            "scope": "write",
+            "live_browser": false
+          },
+          {
+            "name": "GitHub Actions",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "Issue Tracker",
+            "scope": "read",
+            "live_browser": false
+          }
+        ],
+        "egress_template": [
+          "api.github.com",
+          "github.com",
+          "objects.githubusercontent.com"
+        ],
+        "memory_policy": {
+          "remember_rules": [
+            "Remember repository conventions, test commands and recurring review fixes.",
+            "Remember which tickets were implemented and linked pull request numbers."
+          ],
+          "buffer_rules": [
+            "Buffer failing test summaries and code review comments."
+          ],
+          "never_store": [
+            "Never store repository deploy keys, private customer code outside the workspace or access tokens."
+          ]
+        },
+        "honesty": {
+          "default_harness": "codex",
+          "model": "gpt-5",
+          "tool_permission_note": "Codex asks before shell commands and file edits; approve each gated action in the app.",
+          "mcp_note": "MCP calls run outside agent tool-permission prompt rules."
+        },
+        "budget_share_pct": 36,
+        "kpi_targets": [
+          {
+            "name": "Cases passing review on first attempt",
+            "target": "Above 70%"
+          },
+          {
+            "name": "Test coverage on changed lines",
+            "target": "Above 80%"
+          }
+        ],
+        "stages": [],
+        "workers": 12
+      },
+      {
+        "id": "pr-auditor",
+        "kind": "teammate",
+        "name": "PR Review & Policy Auditor",
+        "parent": "factory-delivery",
+        "role_title": "PR Review & Policy Auditor",
+        "job_brief": "Audit pull requests for correctness, secret leakage, dependency risk and policy violations, then attach a merge recommendation for a person.",
+        "input_artifacts": [
+          "Pull Request",
+          "Test Report",
+          "Dependency Risk Report",
+          "Repository Policy"
+        ],
+        "output_artifacts": [
+          "Review Verdict",
+          "Policy Exceptions",
+          "Merge Checklist"
+        ],
+        "precheck_script_spec": "Run only when a pull request has new commits or checks have completed since the last audit.",
+        "required_integrations": [
+          {
+            "name": "GitHub Pull Requests",
+            "scope": "write",
+            "live_browser": false
+          },
+          {
+            "name": "GitHub Actions",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "Secret Scanning Alerts",
+            "scope": "read",
+            "live_browser": false
+          }
+        ],
+        "egress_template": [
+          "api.github.com",
+          "github.com"
+        ],
+        "memory_policy": {
+          "remember_rules": [
+            "Remember accepted architecture decisions and recurring policy exceptions.",
+            "Remember which pull requests were audited and the verdict."
+          ],
+          "buffer_rules": [
+            "Buffer review comments and failing check names."
+          ],
+          "never_store": [
+            "Never store access tokens, unpublished vulnerability details or employee personal data."
+          ]
+        },
+        "honesty": {
+          "default_harness": "claude-code",
+          "model": "claude-sonnet-4-5",
+          "tool_permission_note": "Claude Code prompts before tool use and file edits in its default mode.",
+          "mcp_note": "MCP calls run outside agent tool-permission prompt rules."
+        },
+        "budget_share_pct": 18,
+        "kpi_targets": [
+          {
+            "name": "Review turnaround",
+            "target": "Under 2 business hours"
+          },
+          {
+            "name": "Policy findings with evidence",
+            "target": "100%"
+          }
+        ],
+        "stages": []
+      },
+      {
+        "id": "dep-monitor",
+        "kind": "teammate",
+        "name": "Dependency & CVE Monitor",
+        "parent": "factory-delivery",
+        "role_title": "Dependency & CVE Monitor",
+        "job_brief": "Track dependency advisories and license changes for the repositories in scope and open remediation tickets for a person to schedule.",
+        "input_artifacts": [
+          "Dependency Manifest",
+          "Vulnerability Advisories",
+          "CI Build Results"
+        ],
+        "output_artifacts": [
+          "Dependency Risk Report",
+          "Remediation Ticket",
+          "License Change Notice"
+        ],
+        "precheck_script_spec": "Skip when dependency manifests and advisory feeds match the stored cursors.",
+        "required_integrations": [
+          {
+            "name": "GitHub Dependabot Alerts",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "NVD Advisory Feed",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "GitHub Issues",
+            "scope": "write",
+            "live_browser": false
+          }
+        ],
+        "egress_template": [
+          "api.github.com",
+          "services.nvd.nist.gov"
+        ],
+        "memory_policy": {
+          "remember_rules": [
+            "Remember advisory decisions and accepted risk exceptions with expiry dates.",
+            "Remember repository and dependency version inventory."
+          ],
+          "buffer_rules": [
+            "Buffer advisory summaries and remediation ticket links."
+          ],
+          "never_store": [
+            "Never store registry credentials or proprietary source snippets."
+          ]
+        },
+        "honesty": {
+          "default_harness": "opencode",
+          "model": "opencode/big-pickle",
+          "tool_permission_note": "OpenCode prompts before gated tools and file edits unless a mode turns prompts off.",
+          "mcp_note": "MCP calls run outside agent tool-permission prompt rules."
+        },
+        "budget_share_pct": 10,
+        "kpi_targets": [
+          {
+            "name": "Critical advisories triaged",
+            "target": "Within 24 hours"
+          },
+          {
+            "name": "False-positive advisory rate",
+            "target": "Under 5%"
+          }
+        ],
+        "stages": []
+      },
+      {
+        "id": "alert-analyst",
+        "kind": "teammate",
+        "name": "Alert Correlation Analyst",
+        "parent": "factory-sre",
+        "role_title": "Alert Correlation Analyst",
+        "job_brief": "Correlate alert storms across services into a single incident timeline, identify likely cause and keep the incident channel updated for the human gate.",
+        "input_artifacts": [
+          "Service Alert Stream",
+          "Deployment History",
+          "Metrics Export"
+        ],
+        "output_artifacts": [
+          "Correlated Incident Timeline",
+          "Likely Cause Summary",
+          "Incident Channel Update"
+        ],
+        "precheck_script_spec": "Skip when no new alert events or deployments exist since the last correlation window.",
+        "required_integrations": [
+          {
+            "name": "PagerDuty Alerts",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "Deployment History",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "Incident Channel",
+            "scope": "write",
+            "live_browser": false
+          }
+        ],
+        "egress_template": [
+          "api.pagerduty.com",
+          "api.github.com",
+          "slack.com"
+        ],
+        "memory_policy": {
+          "remember_rules": [
+            "Remember confirmed incident causes and service dependency links.",
+            "Remember alert correlations that reduced noise."
+          ],
+          "buffer_rules": [
+            "Buffer alert windows, metric snapshots and timeline entries."
+          ],
+          "never_store": [
+            "Never store customer identifiers from alert payloads, on-call phone numbers or platform credentials."
+          ]
+        },
+        "honesty": {
+          "default_harness": "opencode",
+          "model": "opencode/big-pickle",
+          "tool_permission_note": "OpenCode prompts before gated tools and file edits unless a mode turns prompts off.",
+          "mcp_note": "MCP calls run outside agent tool-permission prompt rules."
+        },
+        "budget_share_pct": 14,
+        "kpi_targets": [
+          {
+            "name": "Alert-to-timeline delay",
+            "target": "Under 3 minutes"
+          },
+          {
+            "name": "Correlated alert reduction",
+            "target": "Above 40%"
+          }
+        ],
+        "stages": []
+      },
+      {
+        "id": "postmortem-scribe",
+        "kind": "teammate",
+        "name": "Postmortem Scribe",
+        "parent": "factory-sre",
+        "role_title": "Postmortem Scribe",
+        "job_brief": "Draft a blameless postmortem with a factual timeline, contributing factors, impact and owned action items from the incident record.",
+        "input_artifacts": [
+          "Correlated Incident Timeline",
+          "Incident Notes",
+          "Action Item Tracker"
+        ],
+        "output_artifacts": [
+          "Postmortem Draft",
+          "Action Items",
+          "Evidence Appendix"
+        ],
+        "precheck_script_spec": "Skip when the latest incident has no closing timestamp or its postmortem draft is already published.",
+        "required_integrations": [
+          {
+            "name": "Incident Tracker",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "Documentation Workspace",
+            "scope": "write",
+            "live_browser": false
+          },
+          {
+            "name": "Action Item Tracker",
+            "scope": "write",
+            "live_browser": false
+          }
+        ],
+        "egress_template": [
+          "api.pagerduty.com",
+          "docs.google.com",
+          "api.github.com"
+        ],
+        "memory_policy": {
+          "remember_rules": [
+            "Remember agreed incident review standards and recurring contributing factors.",
+            "Remember which incidents have published postmortems."
+          ],
+          "buffer_rules": [
+            "Buffer interview notes and timeline fragments with their incident ids."
+          ],
+          "never_store": [
+            "Never store customer data, credentials or private employee performance notes."
+          ]
+        },
+        "honesty": {
+          "default_harness": "claude-code",
+          "model": "claude-sonnet-4-5",
+          "tool_permission_note": "Claude Code prompts before tool use and file edits in its default mode.",
+          "mcp_note": "MCP calls run outside agent tool-permission prompt rules."
+        },
+        "budget_share_pct": 12,
+        "kpi_targets": [
+          {
+            "name": "Postmortem published within",
+            "target": "48 hours of mitigation"
+          },
+          {
+            "name": "Action items with an owner",
+            "target": "100%"
+          }
+        ],
+        "stages": []
+      }
+    ],
+    "edges": [
+      {
+        "from": "factory-delivery",
+        "to": "gate-em",
+        "kind": "reports_to"
+      },
+      {
+        "from": "factory-sre",
+        "to": "gate-em",
+        "kind": "reports_to"
+      },
+      {
+        "from": "triage-engineer",
+        "to": "factory-delivery",
+        "kind": "reports_to"
+      },
+      {
+        "from": "impl-workers",
+        "to": "factory-delivery",
+        "kind": "reports_to"
+      },
+      {
+        "from": "pr-auditor",
+        "to": "factory-delivery",
+        "kind": "reports_to"
+      },
+      {
+        "from": "dep-monitor",
+        "to": "factory-delivery",
+        "kind": "reports_to"
+      },
+      {
+        "from": "alert-analyst",
+        "to": "factory-sre",
+        "kind": "reports_to"
+      },
+      {
+        "from": "postmortem-scribe",
+        "to": "factory-sre",
+        "kind": "reports_to"
+      },
+      {
+        "from": "triage-engineer",
+        "to": "impl-workers",
+        "kind": "hands_off_to",
+        "artifact_name": "Triage Ticket & Acceptance Criteria"
+      },
+      {
+        "from": "impl-workers",
+        "to": "pr-auditor",
+        "kind": "hands_off_to",
+        "artifact_name": "Pull Request & Test Report"
+      },
+      {
+        "from": "dep-monitor",
+        "to": "pr-auditor",
+        "kind": "hands_off_to",
+        "artifact_name": "Dependency Risk Report"
+      },
+      {
+        "from": "alert-analyst",
+        "to": "postmortem-scribe",
+        "kind": "hands_off_to",
+        "artifact_name": "Correlated Incident Timeline"
+      }
+    ]
+  },
+  {
+    "id": "accounting-procure-to-pay-month-end-close",
+    "version": 1,
+    "industry": "accounting",
+    "complexity": "multi_factory_org",
+    "process_name": "Procure-to-Pay (AP) & Month-End Close",
+    "process_stages": [
+      {
+        "name": "Invoice Intake & Matching",
+        "entry_criteria": "Vendor invoices arrive from the AP mailbox or accounting system with a purchase order reference.",
+        "completion_criteria": "Every invoice is captured, matched to a purchase order and receiving record, or flagged with an exception.",
+        "escalation_sla": "Escalate unmatched invoices above tolerance to the controller within one business day."
+      },
+      {
+        "name": "Vendor Master Audit",
+        "entry_criteria": "An invoice references a vendor whose master record changed or that is new in the ledger.",
+        "completion_criteria": "Vendor identity, bank details and tax records are verified against source documents with no unreviewed changes.",
+        "escalation_sla": "Block and escalate any bank detail change to the controller immediately."
+      },
+      {
+        "name": "Reconciliation & Accrual",
+        "entry_criteria": "The period close calendar reaches the bank reconciliation and accrual cut-off dates.",
+        "completion_criteria": "Bank, card and ledger balances reconcile, accruals are proposed with support, and variances are explained.",
+        "escalation_sla": "Escalate unreconciled items older than 3 days to the controller."
+      },
+      {
+        "name": "Controller Review & Close",
+        "entry_criteria": "All exceptions are dispositioned and schedules are ready.",
+        "completion_criteria": "The controller reviews exceptions, approves journal proposals and posts the final trial balance.",
+        "escalation_sla": "Deliver the close package by the fifth business day."
+      }
+    ],
+    "nodes": [
+      {
+        "id": "scope-client-portco",
+        "kind": "group_scope",
+        "name": "Client Scope: Northwind Portfolio",
+        "client": null,
+        "budget_share_pct": 0.0,
+        "input_artifacts": [],
+        "output_artifacts": [],
+        "required_integrations": [],
+        "egress_template": [],
+        "kpi_targets": [],
+        "stages": []
+      },
+      {
+        "id": "gate-controller",
+        "kind": "human_gate",
+        "name": "Controller / Engagement Partner",
+        "role": "Operator",
+        "parent": null,
+        "forbidden_agent_actions": [
+          "Edit vendor bank account or IBAN details",
+          "Release payments or create payment files",
+          "Post the final trial balance or close the period",
+          "Approve exceptions above the configured tolerance"
+        ],
+        "budget_share_pct": 0.0,
+        "input_artifacts": [],
+        "output_artifacts": [],
+        "required_integrations": [],
+        "egress_template": [],
+        "kpi_targets": [],
+        "stages": []
+      },
+      {
+        "id": "factory-ap",
+        "kind": "factory",
+        "name": "AP Factory",
+        "parent": "scope-client-portco",
+        "stages": [
+          "Invoice Intake",
+          "Three-Way Match",
+          "Vendor Audit"
+        ],
+        "budget_share_pct": 0.0,
+        "input_artifacts": [],
+        "output_artifacts": [],
+        "required_integrations": [],
+        "egress_template": [],
+        "kpi_targets": []
+      },
+      {
+        "id": "factory-close",
+        "kind": "factory",
+        "name": "Month-End Close Factory",
+        "parent": "scope-client-portco",
+        "stages": [
+          "Reconciliation",
+          "Accrual & Variance"
+        ],
+        "budget_share_pct": 0.0,
+        "input_artifacts": [],
+        "output_artifacts": [],
+        "required_integrations": [],
+        "egress_template": [],
+        "kpi_targets": []
+      },
+      {
+        "id": "ap-intake",
+        "kind": "teammate",
+        "name": "AP Intake Specialist",
+        "parent": "factory-ap",
+        "role_title": "AP Intake Specialist",
+        "job_brief": "Capture invoices from the AP mailbox, normalize vendor, amount, tax and PO fields, and route unmatched items to the matching queue.",
+        "input_artifacts": [
+          "AP Mailbox Messages",
+          "Invoice Attachments",
+          "Vendor Directory"
+        ],
+        "output_artifacts": [
+          "Normalized Invoice Register",
+          "Exception List",
+          "Intake Batch Summary"
+        ],
+        "precheck_script_spec": "Skip when the AP mailbox has no new messages and the invoice register has no unprocessed rows.",
+        "required_integrations": [
+          {
+            "name": "AP Mailbox",
+            "scope": "read",
+            "live_browser": true
+          },
+          {
+            "name": "Accounting Ledger Export",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "Invoice Register",
+            "scope": "write",
+            "live_browser": false
+          }
+        ],
+        "egress_template": [
+          "outlook.office365.com",
+          "login.microsoftonline.com",
+          "api.accounting.example-finance.net"
+        ],
+        "memory_policy": {
+          "remember_rules": [
+            "Remember vendor aliases, mailbox routing rules and tolerance thresholds.",
+            "Remember which invoice batches were processed."
+          ],
+          "buffer_rules": [
+            "Buffer invoice field mismatches and mailbox exception notes."
+          ],
+          "never_store": [
+            "Never store bank account numbers, tax ids or full vendor contracts in durable memory."
+          ]
+        },
+        "honesty": {
+          "default_harness": "claude-code",
+          "model": "claude-sonnet-4-5",
+          "tool_permission_note": "Claude Code prompts before tool use and file edits in its default mode.",
+          "mcp_note": "MCP calls run outside agent tool-permission prompt rules."
+        },
+        "budget_share_pct": 12,
+        "kpi_targets": [
+          {
+            "name": "Invoices captured same day",
+            "target": "Above 98%"
+          },
+          {
+            "name": "Field extraction accuracy",
+            "target": "Above 99%"
+          }
+        ],
+        "stages": []
+      },
+      {
+        "id": "po-matcher",
+        "kind": "teammate",
+        "name": "3-Way PO Matcher",
+        "parent": "factory-ap",
+        "role_title": "3-Way PO Matcher",
+        "job_brief": "Match invoices against purchase orders and receiving records, compute price and quantity variances and queue exceptions above tolerance.",
+        "input_artifacts": [
+          "Normalized Invoice Register",
+          "Purchase Order Export",
+          "Receiving Report"
+        ],
+        "output_artifacts": [
+          "Three-Way Match Result",
+          "Variance Exception List"
+        ],
+        "precheck_script_spec": "Skip when no new invoices or receiving records have arrived since the last matching batch.",
+        "required_integrations": [
+          {
+            "name": "Purchase Order System",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "Warehouse Receiving Records",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "Exception Queue",
+            "scope": "write",
+            "live_browser": false
+          }
+        ],
+        "egress_template": [
+          "api.accounting.example-finance.net",
+          "erp.example-supply.net"
+        ],
+        "memory_policy": {
+          "remember_rules": [
+            "Remember tolerance rules and approved price variance patterns by vendor.",
+            "Remember match decisions for recurring invoices."
+          ],
+          "buffer_rules": [
+            "Buffer variance calculations and exception threads."
+          ],
+          "never_store": [
+            "Never store payment credentials, bank details or confidential vendor pricing."
+          ]
+        },
+        "honesty": {
+          "default_harness": "opencode",
+          "model": "opencode/big-pickle",
+          "tool_permission_note": "OpenCode prompts before gated tools and file edits unless a mode turns prompts off.",
+          "mcp_note": "MCP calls run outside agent tool-permission prompt rules."
+        },
+        "budget_share_pct": 22,
+        "kpi_targets": [
+          {
+            "name": "Auto-match rate",
+            "target": "Above 90%"
+          },
+          {
+            "name": "Unmatched invoice age",
+            "target": "Under 2 business days"
+          }
+        ],
+        "stages": []
+      },
+      {
+        "id": "vendor-auditor",
+        "kind": "teammate",
+        "name": "Vendor Master Auditor",
+        "parent": "factory-ap",
+        "role_title": "Vendor Master Auditor",
+        "job_brief": "Verify new vendors and changed vendor master records against tax filings and correspondence, flagging bank detail changes for human approval.",
+        "input_artifacts": [
+          "Three-Way Match Result",
+          "Vendor Master Changes",
+          "Tax Verification Documents"
+        ],
+        "output_artifacts": [
+          "Vendor Audit Verdict",
+          "Blocked Change Notice"
+        ],
+        "precheck_script_spec": "Skip when the vendor master change log has no new entries since the last audit cursor.",
+        "required_integrations": [
+          {
+            "name": "Vendor Master",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "Tax Verification Registry",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "AP Review Queue",
+            "scope": "write",
+            "live_browser": false
+          }
+        ],
+        "egress_template": [
+          "api.accounting.example-finance.net",
+          "api.tax-verify.example.gov"
+        ],
+        "memory_policy": {
+          "remember_rules": [
+            "Remember verified vendor identities and documented risk exceptions.",
+            "Remember which vendor changes were blocked and why."
+          ],
+          "buffer_rules": [
+            "Buffer verification evidence summaries and correspondence references."
+          ],
+          "never_store": [
+            "Never store bank account numbers, tax ids, identity documents or credentials."
+          ]
+        },
+        "honesty": {
+          "default_harness": "codex",
+          "model": "gpt-5",
+          "tool_permission_note": "Codex asks before shell commands and file edits; approve each gated action in the app.",
+          "mcp_note": "MCP calls run outside agent tool-permission prompt rules."
+        },
+        "budget_share_pct": 12,
+        "kpi_targets": [
+          {
+            "name": "Vendor change reviews completed",
+            "target": "Within 24 hours"
+          },
+          {
+            "name": "Unapproved bank changes released",
+            "target": "Zero"
+          }
+        ],
+        "stages": []
+      },
+      {
+        "id": "bank-reconcilers",
+        "kind": "swarm_pool",
+        "name": "Bank & Card Reconciler Pool",
+        "parent": "factory-close",
+        "role_title": "Bank & Card Reconciler",
+        "job_brief": "Reconcile bank and card transactions to ledger lines for assigned accounts, document unmatched items and propose adjusting entries without posting them.",
+        "input_artifacts": [
+          "Bank Statement Export",
+          "Corporate Card Feed",
+          "General Ledger Extract"
+        ],
+        "output_artifacts": [
+          "Reconciliation Workbook",
+          "Unmatched Item Schedule"
+        ],
+        "precheck_script_spec": "Skip when no new statement transactions or ledger entries exist since the last reconciled date.",
+        "required_integrations": [
+          {
+            "name": "Bank Statement Feed",
+            "scope": "read",
+            "live_browser": true
+          },
+          {
+            "name": "Card Management Portal",
+            "scope": "read",
+            "live_browser": true
+          },
+          {
+            "name": "Ledger Export",
+            "scope": "read",
+            "live_browser": false
+          }
+        ],
+        "egress_template": [
+          "login.microsoftonline.com",
+          "api.bank.example-finance.org",
+          "api.cards.example-finance.org"
+        ],
+        "memory_policy": {
+          "remember_rules": [
+            "Remember account-to-ledger mapping and recurring timing differences.",
+            "Remember reconciliation cut-off rules and approved adjustment patterns."
+          ],
+          "buffer_rules": [
+            "Buffer unmatched transaction details and ledger line references."
+          ],
+          "never_store": [
+            "Never store bank login credentials, full account numbers or card numbers."
+          ]
+        },
+        "honesty": {
+          "default_harness": "claude-code",
+          "model": "claude-sonnet-4-5",
+          "tool_permission_note": "Claude Code prompts before tool use and file edits in its default mode.",
+          "mcp_note": "MCP calls run outside agent tool-permission prompt rules."
+        },
+        "budget_share_pct": 30,
+        "kpi_targets": [
+          {
+            "name": "Accounts reconciled by close day",
+            "target": "100%"
+          },
+          {
+            "name": "Unmatched items over 3 days",
+            "target": "Under 5"
+          }
+        ],
+        "stages": [],
+        "workers": 8
+      },
+      {
+        "id": "accrual-analyst",
+        "kind": "teammate",
+        "name": "Accrual & Variance Analyst",
+        "parent": "factory-close",
+        "role_title": "Accrual & Variance Analyst",
+        "job_brief": "Prepare accrual proposals from unmatched invoices and recurring expense patterns, then explain month-over-month variances with supporting evidence.",
+        "input_artifacts": [
+          "Unmatched Item Schedule",
+          "Three-Way Match Result",
+          "Prior Period Ledger",
+          "Vendor Contracts Index"
+        ],
+        "output_artifacts": [
+          "Accrual Proposal Schedule",
+          "Variance Analysis Package"
+        ],
+        "precheck_script_spec": "Skip when the close checklist shows no open accrual tasks or the ledger extract is unchanged.",
+        "required_integrations": [
+          {
+            "name": "Accounting Ledger",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "Budget System",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "Close Checklist",
+            "scope": "write",
+            "live_browser": false
+          }
+        ],
+        "egress_template": [
+          "api.accounting.example-finance.net",
+          "budget.example-finance.net"
+        ],
+        "memory_policy": {
+          "remember_rules": [
+            "Remember recurring accrual patterns and agreed variance thresholds.",
+            "Remember explanations for prior period variances."
+          ],
+          "buffer_rules": [
+            "Buffer variance calculations and supporting commentary."
+          ],
+          "never_store": [
+            "Never store bank credentials, payroll records or employee personal data."
+          ]
+        },
+        "honesty": {
+          "default_harness": "opencode",
+          "model": "opencode/big-pickle",
+          "tool_permission_note": "OpenCode prompts before gated tools and file edits unless a mode turns prompts off.",
+          "mcp_note": "MCP calls run outside agent tool-permission prompt rules."
+        },
+        "budget_share_pct": 24,
+        "kpi_targets": [
+          {
+            "name": "Accrual proposals supported",
+            "target": "100%"
+          },
+          {
+            "name": "Variances explained over threshold",
+            "target": "100%"
+          }
+        ],
+        "stages": []
+      }
+    ],
+    "edges": [
+      {
+        "from": "factory-ap",
+        "to": "gate-controller",
+        "kind": "reports_to"
+      },
+      {
+        "from": "factory-close",
+        "to": "gate-controller",
+        "kind": "reports_to"
+      },
+      {
+        "from": "ap-intake",
+        "to": "factory-ap",
+        "kind": "reports_to"
+      },
+      {
+        "from": "po-matcher",
+        "to": "factory-ap",
+        "kind": "reports_to"
+      },
+      {
+        "from": "vendor-auditor",
+        "to": "factory-ap",
+        "kind": "reports_to"
+      },
+      {
+        "from": "bank-reconcilers",
+        "to": "factory-close",
+        "kind": "reports_to"
+      },
+      {
+        "from": "accrual-analyst",
+        "to": "factory-close",
+        "kind": "reports_to"
+      },
+      {
+        "from": "ap-intake",
+        "to": "po-matcher",
+        "kind": "hands_off_to",
+        "artifact_name": "Normalized Invoice Register"
+      },
+      {
+        "from": "po-matcher",
+        "to": "vendor-auditor",
+        "kind": "hands_off_to",
+        "artifact_name": "Three-Way Match Exception List"
+      },
+      {
+        "from": "po-matcher",
+        "to": "accrual-analyst",
+        "kind": "hands_off_to",
+        "artifact_name": "Accrued Expense Schedule"
+      },
+      {
+        "from": "bank-reconcilers",
+        "to": "accrual-analyst",
+        "kind": "hands_off_to",
+        "artifact_name": "Unmatched Item Schedule"
+      }
+    ]
+  },
+  {
+    "id": "ecommerce-catalog-to-checkout-chargeback-recovery",
+    "version": 1,
+    "industry": "ecommerce",
+    "complexity": "multi_factory_org",
+    "process_name": "Catalog-to-Checkout Integrity & Chargeback Recovery",
+    "process_stages": [
+      {
+        "name": "Catalog Integrity Audit",
+        "entry_criteria": "Product feeds and catalog updates are published to the storefront.",
+        "completion_criteria": "Every product page matches the approved feed, tax rules and content policy, or has a documented exception.",
+        "escalation_sla": "Escalate a pricing or compliance breach to the merchandising lead within 30 minutes."
+      },
+      {
+        "name": "Pricing & Checkout Verification",
+        "entry_criteria": "Catalog changes or storefront deploys reach the pricing and checkout flow.",
+        "completion_criteria": "Price rules, promotions and checkout flows pass automated verification with no margin leakage.",
+        "escalation_sla": "Escalate a checkout failure to the e-commerce lead within 15 minutes."
+      },
+      {
+        "name": "Chargeback Evidence Assembly",
+        "entry_criteria": "A chargeback or dispute notice arrives from the payment processor.",
+        "completion_criteria": "A complete evidence packet with delivery proof, policy citations and refund history is ready for human submission.",
+        "escalation_sla": "Deliver the packet 72 hours before the processor deadline."
+      },
+      {
+        "name": "Returns Abuse Review",
+        "entry_criteria": "A customer return or refund pattern crosses the review threshold.",
+        "completion_criteria": "Returns are screened for abuse, documented and routed for a human decision.",
+        "escalation_sla": "Escalate suspected fraud rings within 24 hours."
+      }
+    ],
+    "nodes": [
+      {
+        "id": "scope-storefront",
+        "kind": "group_scope",
+        "name": "Direct-to-Consumer Storefront Scope",
+        "client": null,
+        "budget_share_pct": 0.0,
+        "input_artifacts": [],
+        "output_artifacts": [],
+        "required_integrations": [],
+        "egress_template": [],
+        "kpi_targets": [],
+        "stages": []
+      },
+      {
+        "id": "gate-merch",
+        "kind": "human_gate",
+        "name": "Head of E-Commerce / Merchandising Lead",
+        "role": "Admin",
+        "parent": null,
+        "forbidden_agent_actions": [
+          "Bulk publish price or catalog changes",
+          "Deploy live theme or checkout code",
+          "Issue final refunds or cancel orders",
+          "Submit chargeback representments to the processor"
+        ],
+        "budget_share_pct": 0.0,
+        "input_artifacts": [],
+        "output_artifacts": [],
+        "required_integrations": [],
+        "egress_template": [],
+        "kpi_targets": [],
+        "stages": []
+      },
+      {
+        "id": "factory-storefront",
+        "kind": "factory",
+        "name": "Storefront Factory",
+        "parent": "scope-storefront",
+        "stages": [
+          "Catalog Audit",
+          "Pricing Guard",
+          "Checkout QA"
+        ],
+        "budget_share_pct": 0.0,
+        "input_artifacts": [],
+        "output_artifacts": [],
+        "required_integrations": [],
+        "egress_template": [],
+        "kpi_targets": []
+      },
+      {
+        "id": "factory-disputes",
+        "kind": "factory",
+        "name": "Post-Order & Disputes Factory",
+        "parent": "scope-storefront",
+        "stages": [
+          "Chargeback Evidence",
+          "Returns Screening"
+        ],
+        "budget_share_pct": 0.0,
+        "input_artifacts": [],
+        "output_artifacts": [],
+        "required_integrations": [],
+        "egress_template": [],
+        "kpi_targets": []
+      },
+      {
+        "id": "catalog-auditors",
+        "kind": "swarm_pool",
+        "name": "Catalog Compliance Auditor Pool",
+        "parent": "factory-storefront",
+        "role_title": "Catalog Compliance Auditor",
+        "job_brief": "Audit product titles, descriptions, imagery, attributes and restricted-claim copy for policy compliance and feed accuracy across assigned categories.",
+        "input_artifacts": [
+          "Product Feed Export",
+          "Storefront Catalog Dump",
+          "Merchandising Policy"
+        ],
+        "output_artifacts": [
+          "Catalog Compliance Report",
+          "Category Exception Tickets"
+        ],
+        "precheck_script_spec": "Skip a category when its product feed checksum and catalog snapshot match the last audited versions.",
+        "required_integrations": [
+          {
+            "name": "Product Information Manager",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "Storefront Admin API",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "Merchandising Ticket Board",
+            "scope": "write",
+            "live_browser": false
+          }
+        ],
+        "egress_template": [
+          "api.pim.example-retail.net",
+          "api.storefront.example-retail.net"
+        ],
+        "memory_policy": {
+          "remember_rules": [
+            "Remember category-specific compliance rules and approved claim exceptions.",
+            "Remember recurring feed mapping errors by supplier."
+          ],
+          "buffer_rules": [
+            "Buffer product-level defect rows for the current audit batch."
+          ],
+          "never_store": [
+            "Never store storefront admin passwords, customer addresses or unpublished campaign plans."
+          ]
+        },
+        "honesty": {
+          "default_harness": "codex",
+          "model": "gpt-5",
+          "tool_permission_note": "Codex asks before shell commands and file edits; approve each gated action in the app.",
+          "mcp_note": "MCP calls run outside agent tool-permission prompt rules."
+        },
+        "budget_share_pct": 28,
+        "kpi_targets": [
+          {
+            "name": "Active SKUs audited",
+            "target": "100% weekly"
+          },
+          {
+            "name": "Policy violations caught before publish",
+            "target": "Above 95%"
+          }
+        ],
+        "stages": [],
+        "workers": 10
+      },
+      {
+        "id": "pricing-guard",
+        "kind": "teammate",
+        "name": "Pricing & Margin Guard",
+        "parent": "factory-storefront",
+        "role_title": "Pricing & Margin Guard",
+        "job_brief": "Verify price rules, promotions and tax display against margin floors and approved price lists, flagging anomalies for the merchandising lead.",
+        "input_artifacts": [
+          "Price Rule Export",
+          "Approved Price List",
+          "Margin Floor Policy",
+          "Promotion Calendar"
+        ],
+        "output_artifacts": [
+          "Price Verification Report",
+          "Margin Exception List"
+        ],
+        "precheck_script_spec": "Skip categories whose price rules and promotion calendar have not changed since the last verification run.",
+        "required_integrations": [
+          {
+            "name": "Pricing Engine",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "Margin Reporting",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "Storefront Preview",
+            "scope": "read",
+            "live_browser": false
+          }
+        ],
+        "egress_template": [
+          "api.pricing.example-retail.net",
+          "api.storefront.example-retail.net"
+        ],
+        "memory_policy": {
+          "remember_rules": [
+            "Remember approved price exceptions and margin floor rules by category.",
+            "Remember promotions verified and the outcome."
+          ],
+          "buffer_rules": [
+            "Buffer price difference calculations and promotion references."
+          ],
+          "never_store": [
+            "Never store supplier contracts, wholesale cost files or storefront credentials."
+          ]
+        },
+        "honesty": {
+          "default_harness": "opencode",
+          "model": "opencode/big-pickle",
+          "tool_permission_note": "OpenCode prompts before gated tools and file edits unless a mode turns prompts off.",
+          "mcp_note": "MCP calls run outside agent tool-permission prompt rules."
+        },
+        "budget_share_pct": 18,
+        "kpi_targets": [
+          {
+            "name": "Margin breaches detected same day",
+            "target": "100%"
+          },
+          {
+            "name": "Price rule coverage",
+            "target": "100%"
+          }
+        ],
+        "stages": []
+      },
+      {
+        "id": "checkout-qa",
+        "kind": "teammate",
+        "name": "Checkout QA Watcher",
+        "parent": "factory-storefront",
+        "role_title": "Checkout QA Watcher",
+        "job_brief": "Exercise the live checkout flow across devices and payment methods, capturing defects and leaving any sign-in or CAPTCHA challenge for a person in the live browser.",
+        "input_artifacts": [
+          "Checkout Test Plan",
+          "Storefront Build Manifest",
+          "Payment Sandbox Credentials Reference"
+        ],
+        "output_artifacts": [
+          "Checkout QA Report",
+          "Checkout Defect Log"
+        ],
+        "precheck_script_spec": "Skip when the storefront build manifest matches the last tested release and no payment configuration changed.",
+        "required_integrations": [
+          {
+            "name": "Storefront Preview URL",
+            "scope": "read",
+            "live_browser": true
+          },
+          {
+            "name": "Payment Sandbox",
+            "scope": "read",
+            "live_browser": true
+          },
+          {
+            "name": "QA Defect Tracker",
+            "scope": "write",
+            "live_browser": false
+          }
+        ],
+        "egress_template": [
+          "api.storefront.example-retail.net",
+          "sandbox.payments.example-processor.com"
+        ],
+        "memory_policy": {
+          "remember_rules": [
+            "Remember checkout flows, device quirks and known flaky test steps.",
+            "Remember which releases passed QA."
+          ],
+          "buffer_rules": [
+            "Buffer step-level test observations and screenshots references."
+          ],
+          "never_store": [
+            "Never store test card security codes, customer sessions or payment gateway credentials."
+          ]
+        },
+        "honesty": {
+          "default_harness": "claude-code",
+          "model": "claude-sonnet-4-5",
+          "tool_permission_note": "Claude Code prompts before tool use and file edits in its default mode.",
+          "mcp_note": "MCP calls run outside agent tool-permission prompt rules."
+        },
+        "budget_share_pct": 16,
+        "kpi_targets": [
+          {
+            "name": "Critical checkout defects found before launch",
+            "target": "Above 95%"
+          },
+          {
+            "name": "QA cycle time",
+            "target": "Under 45 minutes"
+          }
+        ],
+        "stages": []
+      },
+      {
+        "id": "chargeback-assembler",
+        "kind": "teammate",
+        "name": "Chargeback Evidence Assembler",
+        "parent": "factory-disputes",
+        "role_title": "Chargeback Evidence Assembler",
+        "job_brief": "Assemble delivery confirmation, order history, customer communications, policy citations and refund records into a chargeback evidence packet for human submission.",
+        "input_artifacts": [
+          "Chargeback Notice",
+          "Order History",
+          "Delivery Proof",
+          "Checkout Defect Log",
+          "Return History Dossier"
+        ],
+        "output_artifacts": [
+          "Chargeback Evidence Packet",
+          "Evidence Gap List"
+        ],
+        "precheck_script_spec": "Skip when no new chargeback notices or missing-evidence responses arrived since the last assembly run.",
+        "required_integrations": [
+          {
+            "name": "Payment Processor Disputes",
+            "scope": "read",
+            "live_browser": true
+          },
+          {
+            "name": "Order Management System",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "Shipping Tracking",
+            "scope": "read",
+            "live_browser": false
+          }
+        ],
+        "egress_template": [
+          "api.payments.example-processor.com",
+          "api.orders.example-retail.net",
+          "api.tracking.example-carrier.net"
+        ],
+        "memory_policy": {
+          "remember_rules": [
+            "Remember winning evidence patterns and policy citation formats by dispute reason.",
+            "Remember packets assembled and submission deadlines."
+          ],
+          "buffer_rules": [
+            "Buffer dispute timelines and evidence references."
+          ],
+          "never_store": [
+            "Never store full card numbers, customer identity documents or processor login credentials."
+          ]
+        },
+        "honesty": {
+          "default_harness": "claude-code",
+          "model": "claude-sonnet-4-5",
+          "tool_permission_note": "Claude Code prompts before tool use and file edits in its default mode.",
+          "mcp_note": "MCP calls run outside agent tool-permission prompt rules."
+        },
+        "budget_share_pct": 24,
+        "kpi_targets": [
+          {
+            "name": "Evidence packets complete",
+            "target": "100%"
+          },
+          {
+            "name": "Packets ready before deadline",
+            "target": "Above 72 hours"
+          }
+        ],
+        "stages": []
+      },
+      {
+        "id": "returns-screener",
+        "kind": "teammate",
+        "name": "Returns Abuse Screener",
+        "parent": "factory-disputes",
+        "role_title": "Returns Abuse Screener",
+        "job_brief": "Screen return and refund histories for abuse patterns, summarize the evidence and route confirmed patterns to a person without taking action on the customer account.",
+        "input_artifacts": [
+          "Return History Dossier",
+          "Order History",
+          "Returns Policy"
+        ],
+        "output_artifacts": [
+          "Returns Abuse Assessment",
+          "Return History Dossier"
+        ],
+        "precheck_script_spec": "Skip when the returns feed has no new entries since the last screening window.",
+        "required_integrations": [
+          {
+            "name": "Order Management System",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "Returns Portal",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "Risk Review Queue",
+            "scope": "write",
+            "live_browser": false
+          }
+        ],
+        "egress_template": [
+          "api.orders.example-retail.net",
+          "api.returns.example-retail.net"
+        ],
+        "memory_policy": {
+          "remember_rules": [
+            "Remember confirmed abuse indicators and reviewed repeat-return patterns.",
+            "Remember policy exclusions granted by a person."
+          ],
+          "buffer_rules": [
+            "Buffer return event sequences and policy references."
+          ],
+          "never_store": [
+            "Never store customer contact details, payment data or identity documents."
+          ]
+        },
+        "honesty": {
+          "default_harness": "opencode",
+          "model": "opencode/big-pickle",
+          "tool_permission_note": "OpenCode prompts before gated tools and file edits unless a mode turns prompts off.",
+          "mcp_note": "MCP calls run outside agent tool-permission prompt rules."
+        },
+        "budget_share_pct": 14,
+        "kpi_targets": [
+          {
+            "name": "Suspect returns reviewed same day",
+            "target": "100%"
+          },
+          {
+            "name": "False-positive abuse flags",
+            "target": "Under 10%"
+          }
+        ],
+        "stages": []
+      }
+    ],
+    "edges": [
+      {
+        "from": "factory-storefront",
+        "to": "gate-merch",
+        "kind": "reports_to"
+      },
+      {
+        "from": "factory-disputes",
+        "to": "gate-merch",
+        "kind": "reports_to"
+      },
+      {
+        "from": "catalog-auditors",
+        "to": "factory-storefront",
+        "kind": "reports_to"
+      },
+      {
+        "from": "pricing-guard",
+        "to": "factory-storefront",
+        "kind": "reports_to"
+      },
+      {
+        "from": "checkout-qa",
+        "to": "factory-storefront",
+        "kind": "reports_to"
+      },
+      {
+        "from": "chargeback-assembler",
+        "to": "factory-disputes",
+        "kind": "reports_to"
+      },
+      {
+        "from": "returns-screener",
+        "to": "factory-disputes",
+        "kind": "reports_to"
+      },
+      {
+        "from": "catalog-auditors",
+        "to": "pricing-guard",
+        "kind": "hands_off_to",
+        "artifact_name": "Catalog Compliance Report"
+      },
+      {
+        "from": "pricing-guard",
+        "to": "checkout-qa",
+        "kind": "hands_off_to",
+        "artifact_name": "Price Verification Report"
+      },
+      {
+        "from": "checkout-qa",
+        "to": "chargeback-assembler",
+        "kind": "hands_off_to",
+        "artifact_name": "Checkout Defect Log"
+      },
+      {
+        "from": "returns-screener",
+        "to": "chargeback-assembler",
+        "kind": "hands_off_to",
+        "artifact_name": "Return History Dossier"
+      }
+    ]
+  },
+  {
+    "id": "freight-brokerage-load-tender-to-pod-detention",
+    "version": 1,
+    "industry": "freight_brokerage",
+    "complexity": "multi_factory_org",
+    "process_name": "Load Tender-to-POD & Detention Settlement",
+    "process_stages": [
+      {
+        "name": "Load Tender Intake",
+        "entry_criteria": "A shipper or customer portal sends a load tender or rate confirmation request.",
+        "completion_criteria": "The load details, accessorials and pickup constraints are captured and normalized.",
+        "escalation_sla": "Escalate an unparseable or urgent tender to dispatch within 15 minutes."
+      },
+      {
+        "name": "Carrier Vetting & Coverage",
+        "entry_criteria": "A load is ready to be covered and carrier candidates are available.",
+        "completion_criteria": "Carrier authority, insurance and compliance checks are complete and a vetted assignment is queued for approval.",
+        "escalation_sla": "Escalate any failed carrier authority check to dispatch immediately."
+      },
+      {
+        "name": "Track & Trace",
+        "entry_criteria": "A carrier is assigned and the load is in transit.",
+        "completion_criteria": "Arrival, departure and delivery milestones are verified with the carrier and posted to the load record.",
+        "escalation_sla": "Escalate a missed pickup or delivery checkpoint to dispatch within 30 minutes."
+      },
+      {
+        "name": "POD Audit & Detention Settlement",
+        "entry_criteria": "A proof of delivery or detention claim is submitted.",
+        "completion_criteria": "Documents match the load, detention is calculated against policy and a settlement packet is ready for human release.",
+        "escalation_sla": "Escalate a document mismatch or detention dispute within one business day."
+      }
+    ],
+    "nodes": [
+      {
+        "id": "scope-brokerage",
+        "kind": "group_scope",
+        "name": "Freight Brokerage Operations Scope",
+        "client": null,
+        "budget_share_pct": 0.0,
+        "input_artifacts": [],
+        "output_artifacts": [],
+        "required_integrations": [],
+        "egress_template": [],
+        "kpi_targets": [],
+        "stages": []
+      },
+      {
+        "id": "gate-dispatch",
+        "kind": "human_gate",
+        "name": "Dispatch Operations Manager & Billing Lead",
+        "role": "Admin",
+        "parent": null,
+        "forbidden_agent_actions": [
+          "Commit freight rates to shippers or carriers",
+          "Override unverified carrier onboarding",
+          "Write off or approve detention charges",
+          "Transmit outbound shipper invoices"
+        ],
+        "budget_share_pct": 0.0,
+        "input_artifacts": [],
+        "output_artifacts": [],
+        "required_integrations": [],
+        "egress_template": [],
+        "kpi_targets": [],
+        "stages": []
+      },
+      {
+        "id": "factory-brokerage",
+        "kind": "factory",
+        "name": "Brokerage Factory",
+        "parent": "scope-brokerage",
+        "stages": [
+          "Tender Intake",
+          "Carrier Vetting",
+          "Track & Trace"
+        ],
+        "budget_share_pct": 0.0,
+        "input_artifacts": [],
+        "output_artifacts": [],
+        "required_integrations": [],
+        "egress_template": [],
+        "kpi_targets": []
+      },
+      {
+        "id": "factory-settlement",
+        "kind": "factory",
+        "name": "Settlement Factory",
+        "parent": "scope-brokerage",
+        "stages": [
+          "POD Audit",
+          "Detention Settlement"
+        ],
+        "budget_share_pct": 0.0,
+        "input_artifacts": [],
+        "output_artifacts": [],
+        "required_integrations": [],
+        "egress_template": [],
+        "kpi_targets": []
+      },
+      {
+        "id": "tender-parser",
+        "kind": "teammate",
+        "name": "Load Tender Parser",
+        "parent": "factory-brokerage",
+        "role_title": "Load Tender Parser",
+        "job_brief": "Parse load tenders from email and customer portals into structured load records, extracting stops, windows, equipment and accessorial terms.",
+        "input_artifacts": [
+          "Shipper Tender Messages",
+          "Load Tender Portal Exports",
+          "Customer Accessorial Terms"
+        ],
+        "output_artifacts": [
+          "Parsed Load Tender",
+          "Tender Exception Notice"
+        ],
+        "precheck_script_spec": "Skip when no new tender messages or portal tenders have arrived since the last parse cursor.",
+        "required_integrations": [
+          {
+            "name": "Shipper Tender Mailbox",
+            "scope": "read",
+            "live_browser": true
+          },
+          {
+            "name": "Customer Tender Portal",
+            "scope": "read",
+            "live_browser": true
+          },
+          {
+            "name": "Load Board",
+            "scope": "write",
+            "live_browser": false
+          }
+        ],
+        "egress_template": [
+          "outlook.office365.com",
+          "login.microsoftonline.com",
+          "tender.example-logistics.net"
+        ],
+        "memory_policy": {
+          "remember_rules": [
+            "Remember shipper tender formats and accessorial code mappings.",
+            "Remember recurring tender extraction exceptions."
+          ],
+          "buffer_rules": [
+            "Buffer rejected tender lines and raw stop details for review."
+          ],
+          "never_store": [
+            "Never store shipper portal passwords, customer pricing contacts or banking data."
+          ]
+        },
+        "honesty": {
+          "default_harness": "codex",
+          "model": "gpt-5",
+          "tool_permission_note": "Codex asks before shell commands and file edits; approve each gated action in the app.",
+          "mcp_note": "MCP calls run outside agent tool-permission prompt rules."
+        },
+        "budget_share_pct": 12,
+        "kpi_targets": [
+          {
+            "name": "Tenders parsed within",
+            "target": "5 minutes"
+          },
+          {
+            "name": "Stop and window accuracy",
+            "target": "Above 99%"
+          }
+        ],
+        "stages": []
+      },
+      {
+        "id": "carrier-vetter",
+        "kind": "teammate",
+        "name": "Carrier Vetting Specialist",
+        "parent": "factory-brokerage",
+        "role_title": "Carrier Vetting Specialist",
+        "job_brief": "Verify carrier authority, insurance limits, safety ratings and onboarding documents before a load is offered, recording evidence for dispatch.",
+        "input_artifacts": [
+          "Parsed Load Tender",
+          "Carrier Onboarding Packet",
+          "Authority Registry Export"
+        ],
+        "output_artifacts": [
+          "Vetted Carrier Load Assignment",
+          "Carrier Risk Notice"
+        ],
+        "precheck_script_spec": "Skip when no new load assignment requests or carrier onboarding packets arrived since the last vetting run.",
+        "required_integrations": [
+          {
+            "name": "FMCSA Authority Registry",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "Carrier Onboarding Portal",
+            "scope": "read",
+            "live_browser": true
+          },
+          {
+            "name": "Load Board",
+            "scope": "read",
+            "live_browser": false
+          }
+        ],
+        "egress_template": [
+          "mobile.fmcsa.dot.gov",
+          "carrier.example-logistics.net",
+          "loadboard.example-freight.net"
+        ],
+        "memory_policy": {
+          "remember_rules": [
+            "Remember carrier authority status history and approved insurance thresholds.",
+            "Remember carrier documents reviewed and their expiry dates."
+          ],
+          "buffer_rules": [
+            "Buffer carrier registry responses and certificate references."
+          ],
+          "never_store": [
+            "Never store carrier bank details, driver personal data or portal credentials."
+          ]
+        },
+        "honesty": {
+          "default_harness": "claude-code",
+          "model": "claude-sonnet-4-5",
+          "tool_permission_note": "Claude Code prompts before tool use and file edits in its default mode.",
+          "mcp_note": "MCP calls run outside agent tool-permission prompt rules."
+        },
+        "budget_share_pct": 18,
+        "kpi_targets": [
+          {
+            "name": "Carrier vetting time",
+            "target": "Under 20 minutes"
+          },
+          {
+            "name": "Unvetted dispatch assignments",
+            "target": "Zero"
+          }
+        ],
+        "stages": []
+      },
+      {
+        "id": "tracking-calls",
+        "kind": "swarm_pool",
+        "name": "Track-and-Trace Check-Call Pool",
+        "parent": "factory-brokerage",
+        "role_title": "Track-and-Trace Specialist",
+        "job_brief": "Check carrier tracking portals and place structured check calls for pickup, transit and delivery milestones, updating the load record with verified timestamps.",
+        "input_artifacts": [
+          "Vetted Carrier Load Assignment",
+          "Carrier Tracking Portals",
+          "Load Check-Call Schedule"
+        ],
+        "output_artifacts": [
+          "Track-and-Trace Check Calls",
+          "Milestone Exception Notice"
+        ],
+        "precheck_script_spec": "Skip loads whose next check-call window has not opened and whose carrier tracking feed reports no status change.",
+        "required_integrations": [
+          {
+            "name": "Carrier Tracking Portals",
+            "scope": "read",
+            "live_browser": true
+          },
+          {
+            "name": "Transportation Management System",
+            "scope": "write",
+            "live_browser": false
+          },
+          {
+            "name": "Load Board",
+            "scope": "read",
+            "live_browser": false
+          }
+        ],
+        "egress_template": [
+          "carrier.example-logistics.net",
+          "track.example-freight.net",
+          "tms.example-logistics.net"
+        ],
+        "memory_policy": {
+          "remember_rules": [
+            "Remember carrier portal navigation paths and reliable check-call numbers.",
+            "Remember recurring milestone delay patterns by lane."
+          ],
+          "buffer_rules": [
+            "Buffer check-call notes and tracking timestamps for the load."
+          ],
+          "never_store": [
+            "Never store carrier portal credentials, driver phone numbers or customer contact details."
+          ]
+        },
+        "honesty": {
+          "default_harness": "opencode",
+          "model": "opencode/big-pickle",
+          "tool_permission_note": "OpenCode prompts before gated tools and file edits unless a mode turns prompts off.",
+          "mcp_note": "MCP calls run outside agent tool-permission prompt rules."
+        },
+        "budget_share_pct": 28,
+        "kpi_targets": [
+          {
+            "name": "Active loads checked on schedule",
+            "target": "100%"
+          },
+          {
+            "name": "Missed milestone detection",
+            "target": "Under 30 minutes"
+          }
+        ],
+        "stages": [],
+        "workers": 20
+      },
+      {
+        "id": "pod-auditor",
+        "kind": "teammate",
+        "name": "BOL/POD Document Auditor",
+        "parent": "factory-settlement",
+        "role_title": "BOL/POD Document Auditor",
+        "job_brief": "Audit bills of lading, proofs of delivery and accessorial receipts against the load record, flagging missing signatures, dates and rate discrepancies.",
+        "input_artifacts": [
+          "Parsed Load Tender",
+          "Track-and-Trace Check Calls",
+          "Proof of Delivery Documents"
+        ],
+        "output_artifacts": [
+          "BOL/POD Audit Result",
+          "Document Exception List"
+        ],
+        "precheck_script_spec": "Skip loads whose document set has not changed since the last completed audit.",
+        "required_integrations": [
+          {
+            "name": "Document Management System",
+            "scope": "read",
+            "live_browser": true
+          },
+          {
+            "name": "Transportation Management System",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "Imaging Inbox",
+            "scope": "read",
+            "live_browser": false
+          }
+        ],
+        "egress_template": [
+          "docs.example-logistics.net",
+          "tms.example-logistics.net",
+          "outlook.office365.com"
+        ],
+        "memory_policy": {
+          "remember_rules": [
+            "Remember customer document requirements and recurring POD defects by carrier.",
+            "Remember audited load document sets."
+          ],
+          "buffer_rules": [
+            "Buffer signature checks and document mismatch details."
+          ],
+          "never_store": [
+            "Never store driver licenses, signatures of private individuals beyond the document reference or account credentials."
+          ]
+        },
+        "honesty": {
+          "default_harness": "claude-code",
+          "model": "claude-sonnet-4-5",
+          "tool_permission_note": "Claude Code prompts before tool use and file edits in its default mode.",
+          "mcp_note": "MCP calls run outside agent tool-permission prompt rules."
+        },
+        "budget_share_pct": 22,
+        "kpi_targets": [
+          {
+            "name": "Documents audited by settlement date",
+            "target": "100%"
+          },
+          {
+            "name": "Mismatches caught before payout",
+            "target": "Above 95%"
+          }
+        ],
+        "stages": []
+      },
+      {
+        "id": "detention-builder",
+        "kind": "teammate",
+        "name": "Detention & Billing Packet Builder",
+        "parent": "factory-settlement",
+        "role_title": "Detention & Billing Packet Builder",
+        "job_brief": "Calculate detention against approved tariffs and check-call timestamps and assemble an invoice-ready settlement packet for the billing lead to release.",
+        "input_artifacts": [
+          "BOL/POD Audit Result",
+          "Track-and-Trace Check Calls",
+          "Customer Accessorial Tariff"
+        ],
+        "output_artifacts": [
+          "Detention Settlement Packet",
+          "Billing Exception Memo"
+        ],
+        "precheck_script_spec": "Skip loads with no approved audit result or whose detention calculation inputs have not changed.",
+        "required_integrations": [
+          {
+            "name": "Transportation Management System",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "Billing Export",
+            "scope": "write",
+            "live_browser": false
+          },
+          {
+            "name": "Customer Tariff Library",
+            "scope": "read",
+            "live_browser": false
+          }
+        ],
+        "egress_template": [
+          "tms.example-logistics.net",
+          "billing.example-logistics.net"
+        ],
+        "memory_policy": {
+          "remember_rules": [
+            "Remember tariff interpretations approved by the billing lead.",
+            "Remember detention calculations and supporting timestamps."
+          ],
+          "buffer_rules": [
+            "Buffer tariff comparisons and accessorial calculations."
+          ],
+          "never_store": [
+            "Never store customer banking details, carrier settlement accounts or login credentials."
+          ]
+        },
+        "honesty": {
+          "default_harness": "opencode",
+          "model": "opencode/big-pickle",
+          "tool_permission_note": "OpenCode prompts before gated tools and file edits unless a mode turns prompts off.",
+          "mcp_note": "MCP calls run outside agent tool-permission prompt rules."
+        },
+        "budget_share_pct": 20,
+        "kpi_targets": [
+          {
+            "name": "Settlement packets with full support",
+            "target": "100%"
+          },
+          {
+            "name": "Billing dispute rate",
+            "target": "Under 3%"
+          }
+        ],
+        "stages": []
+      }
+    ],
+    "edges": [
+      {
+        "from": "factory-brokerage",
+        "to": "gate-dispatch",
+        "kind": "reports_to"
+      },
+      {
+        "from": "factory-settlement",
+        "to": "gate-dispatch",
+        "kind": "reports_to"
+      },
+      {
+        "from": "tender-parser",
+        "to": "factory-brokerage",
+        "kind": "reports_to"
+      },
+      {
+        "from": "carrier-vetter",
+        "to": "factory-brokerage",
+        "kind": "reports_to"
+      },
+      {
+        "from": "tracking-calls",
+        "to": "factory-brokerage",
+        "kind": "reports_to"
+      },
+      {
+        "from": "pod-auditor",
+        "to": "factory-settlement",
+        "kind": "reports_to"
+      },
+      {
+        "from": "detention-builder",
+        "to": "factory-settlement",
+        "kind": "reports_to"
+      },
+      {
+        "from": "tender-parser",
+        "to": "carrier-vetter",
+        "kind": "hands_off_to",
+        "artifact_name": "Parsed Load Tender"
+      },
+      {
+        "from": "carrier-vetter",
+        "to": "tracking-calls",
+        "kind": "hands_off_to",
+        "artifact_name": "Vetted Carrier Load Assignment"
+      },
+      {
+        "from": "tracking-calls",
+        "to": "pod-auditor",
+        "kind": "hands_off_to",
+        "artifact_name": "Track-and-Trace Check Calls"
+      },
+      {
+        "from": "pod-auditor",
+        "to": "detention-builder",
+        "kind": "hands_off_to",
+        "artifact_name": "BOL/POD Audit Result"
+      }
+    ]
+  },
+  {
+    "id": "insurance-claims-fnol-to-settlement-subrogation",
+    "version": 1,
+    "industry": "insurance_claims",
+    "complexity": "multi_factory_org",
+    "process_name": "FNOL-to-Settlement & Subrogation Recovery",
+    "process_stages": [
+      {
+        "name": "FNOL Intake",
+        "entry_criteria": "A first notice of loss arrives by phone transcript, portal submission or broker email.",
+        "completion_criteria": "The loss is registered with policy number, date, location, parties and initial reserve indicators.",
+        "escalation_sla": "Escalate an incomplete or duplicate FNOL to the claims supervisor within 2 hours."
+      },
+      {
+        "name": "Coverage Verification",
+        "entry_criteria": "The FNOL packet is registered and the policy is active.",
+        "completion_criteria": "Policy terms, endorsements and exclusions are verified with clause citations for a human coverage decision.",
+        "escalation_sla": "Escalate coverage ambiguity to the adjuster within 4 business hours."
+      },
+      {
+        "name": "Triage & Assignment",
+        "entry_criteria": "Coverage analysis and loss facts are available.",
+        "completion_criteria": "The claim is routed to fast-track or complex handling with the required specialists and inspection tasks.",
+        "escalation_sla": "Escalate a complex injury or total loss claim immediately."
+      },
+      {
+        "name": "Estimate Audit & Recovery",
+        "entry_criteria": "Repair estimates, bills and liability facts are received.",
+        "completion_criteria": "Repair estimates pass audit, payment recommendations are prepared and subrogation opportunities are documented.",
+        "escalation_sla": "Escalate a suspected recovery opportunity within 3 business days."
+      }
+    ],
+    "nodes": [
+      {
+        "id": "scope-claims",
+        "kind": "group_scope",
+        "name": "Claims Operations Scope",
+        "client": null,
+        "budget_share_pct": 0.0,
+        "input_artifacts": [],
+        "output_artifacts": [],
+        "required_integrations": [],
+        "egress_template": [],
+        "kpi_targets": [],
+        "stages": []
+      },
+      {
+        "id": "gate-adjuster",
+        "kind": "human_gate",
+        "name": "Senior Claims Adjuster / Claims Supervisor",
+        "role": "Operator",
+        "parent": null,
+        "forbidden_agent_actions": [
+          "Accept or deny coverage on any claim",
+          "Adjust claim reserves or payment amounts",
+          "Refer an insured or claimant to a fraud investigation unit",
+          "Disburse settlement payments or issue payment files",
+          "Send outbound legal correspondence or demand letters"
+        ],
+        "budget_share_pct": 0.0,
+        "input_artifacts": [],
+        "output_artifacts": [],
+        "required_integrations": [],
+        "egress_template": [],
+        "kpi_targets": [],
+        "stages": []
+      },
+      {
+        "id": "factory-intake",
+        "kind": "factory",
+        "name": "Intake Factory",
+        "parent": "scope-claims",
+        "stages": [
+          "FNOL Intake",
+          "Coverage Verification",
+          "Triage"
+        ],
+        "budget_share_pct": 0.0,
+        "input_artifacts": [],
+        "output_artifacts": [],
+        "required_integrations": [],
+        "egress_template": [],
+        "kpi_targets": []
+      },
+      {
+        "id": "factory-adjustment",
+        "kind": "factory",
+        "name": "Adjustment Factory",
+        "parent": "scope-claims",
+        "stages": [
+          "Estimate Audit",
+          "Subrogation Review"
+        ],
+        "budget_share_pct": 0.0,
+        "input_artifacts": [],
+        "output_artifacts": [],
+        "required_integrations": [],
+        "egress_template": [],
+        "kpi_targets": []
+      },
+      {
+        "id": "fnol-coordinator",
+        "kind": "teammate",
+        "name": "FNOL Intake Coordinator",
+        "parent": "factory-intake",
+        "role_title": "FNOL Intake Coordinator",
+        "job_brief": "Register first notices of loss from transcripts, emails and portal submissions, checking for duplicate claims and missing loss details.",
+        "input_artifacts": [
+          "FNOL Channel Messages",
+          "Claims Management System Intake",
+          "Policy Index"
+        ],
+        "output_artifacts": [
+          "First Notice of Loss Packet",
+          "Duplicate or Incomplete Loss Notice"
+        ],
+        "precheck_script_spec": "Skip when no new FNOL messages or portal submissions are waiting since the last intake cursor.",
+        "required_integrations": [
+          {
+            "name": "FNOL Mailbox",
+            "scope": "read",
+            "live_browser": true
+          },
+          {
+            "name": "Claims Management System",
+            "scope": "write",
+            "live_browser": false
+          },
+          {
+            "name": "Policy Index",
+            "scope": "read",
+            "live_browser": false
+          }
+        ],
+        "egress_template": [
+          "outlook.office365.com",
+          "claims.example-insurer.net"
+        ],
+        "memory_policy": {
+          "remember_rules": [
+            "Remember intake completeness rules and duplicate-loss signals.",
+            "Remember registered FNOL claims and their source references."
+          ],
+          "buffer_rules": [
+            "Buffer incomplete loss details and transcript excerpts until registration is complete."
+          ],
+          "never_store": [
+            "Never store medical records, claim payment details, social security numbers or policyholder credentials."
+          ]
+        },
+        "honesty": {
+          "default_harness": "codex",
+          "model": "gpt-5",
+          "tool_permission_note": "Codex asks before shell commands and file edits; approve each gated action in the app.",
+          "mcp_note": "MCP calls run outside agent tool-permission prompt rules."
+        },
+        "budget_share_pct": 12,
+        "kpi_targets": [
+          {
+            "name": "FNOL registration time",
+            "target": "Under 15 minutes"
+          },
+          {
+            "name": "Duplicate claims prevented",
+            "target": "Above 95%"
+          }
+        ],
+        "stages": []
+      },
+      {
+        "id": "coverage-analyst",
+        "kind": "teammate",
+        "name": "Policy & Coverage Verification Analyst",
+        "parent": "factory-intake",
+        "role_title": "Policy & Coverage Verification Analyst",
+        "job_brief": "Read policy declarations, endorsements and exclusions to build a coverage analysis memo that cites exact policy clauses for the adjuster to decide.",
+        "input_artifacts": [
+          "First Notice of Loss Packet",
+          "Policy Declaration Packet",
+          "Endorsement Library"
+        ],
+        "output_artifacts": [
+          "Coverage Analysis Memo",
+          "Policy Clause Citation List"
+        ],
+        "precheck_script_spec": "Skip when the policy packet and loss facts have not changed since the last coverage memo.",
+        "required_integrations": [
+          {
+            "name": "Policy Administration System",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "Endorsement Library",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "Claims Management System",
+            "scope": "write",
+            "live_browser": false
+          }
+        ],
+        "egress_template": [
+          "policy.example-insurer.net",
+          "claims.example-insurer.net"
+        ],
+        "memory_policy": {
+          "remember_rules": [
+            "Remember policy form interpretations confirmed by the adjuster.",
+            "Remember endorsements applied to each policy."
+          ],
+          "buffer_rules": [
+            "Buffer clause excerpts with section references for the current claim."
+          ],
+          "never_store": [
+            "Never store medical information, payment card data, claimant identity documents or system credentials."
+          ]
+        },
+        "honesty": {
+          "default_harness": "claude-code",
+          "model": "claude-sonnet-4-5",
+          "tool_permission_note": "Claude Code prompts before tool use and file edits in its default mode.",
+          "mcp_note": "MCP calls run outside agent tool-permission prompt rules."
+        },
+        "budget_share_pct": 18,
+        "kpi_targets": [
+          {
+            "name": "Coverage memos with clause citations",
+            "target": "100%"
+          },
+          {
+            "name": "Verification turnaround",
+            "target": "Under 4 business hours"
+          }
+        ],
+        "stages": []
+      },
+      {
+        "id": "triage-router",
+        "kind": "teammate",
+        "name": "Fast-Track vs. Complex Triage Router",
+        "parent": "factory-intake",
+        "role_title": "Fast-Track vs. Complex Triage Router",
+        "job_brief": "Classify claims into fast-track or complex handling based on loss severity, injury indicators, coverage complexity and litigation signals.",
+        "input_artifacts": [
+          "First Notice of Loss Packet",
+          "Coverage Analysis Memo",
+          "Severity Matrix"
+        ],
+        "output_artifacts": [
+          "Complex Claim Triage Order",
+          "Fast-Track Queue Entry"
+        ],
+        "precheck_script_spec": "Skip claims whose triage classification and severity inputs are unchanged since the last routing run.",
+        "required_integrations": [
+          {
+            "name": "Claims Management System",
+            "scope": "write",
+            "live_browser": false
+          },
+          {
+            "name": "Severity Matrix",
+            "scope": "read",
+            "live_browser": false
+          }
+        ],
+        "egress_template": [
+          "claims.example-insurer.net"
+        ],
+        "memory_policy": {
+          "remember_rules": [
+            "Remember agreed triage thresholds and escalation patterns.",
+            "Remember routing decisions for previously handled claim types."
+          ],
+          "buffer_rules": [
+            "Buffer classification rationale and severity comparisons."
+          ],
+          "never_store": [
+            "Never store claimant medical details, identity documents or system credentials."
+          ]
+        },
+        "honesty": {
+          "default_harness": "opencode",
+          "model": "opencode/big-pickle",
+          "tool_permission_note": "OpenCode prompts before gated tools and file edits unless a mode turns prompts off.",
+          "mcp_note": "MCP calls run outside agent tool-permission prompt rules."
+        },
+        "budget_share_pct": 12,
+        "kpi_targets": [
+          {
+            "name": "Triage accuracy audited by adjuster",
+            "target": "Above 95%"
+          },
+          {
+            "name": "Complex claims routed same day",
+            "target": "100%"
+          }
+        ],
+        "stages": []
+      },
+      {
+        "id": "estimate-auditors",
+        "kind": "swarm_pool",
+        "name": "Estimate & Repair Audit Worker Pool",
+        "parent": "factory-adjustment",
+        "role_title": "Estimate & Repair Auditor",
+        "job_brief": "Compare repair estimates and invoices against labor rates, parts pricing and photo evidence, flagging overcharges or missing items for the adjuster.",
+        "input_artifacts": [
+          "Complex Claim Triage Order",
+          "Repair Estimate Documents",
+          "Parts and Labor Rate Guide"
+        ],
+        "output_artifacts": [
+          "Estimate Audit Result",
+          "Subrogation Opportunity Scout Notes"
+        ],
+        "precheck_script_spec": "Skip claims whose estimate document version and parts rate guide have not changed since the last audit.",
+        "required_integrations": [
+          {
+            "name": "Estimating Platform Export",
+            "scope": "read",
+            "live_browser": true
+          },
+          {
+            "name": "Parts and Labor Rate Guide",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "Claims Management System",
+            "scope": "write",
+            "live_browser": false
+          }
+        ],
+        "egress_template": [
+          "estimates.example-insurer.net",
+          "rates.example-parts.net",
+          "claims.example-insurer.net"
+        ],
+        "memory_policy": {
+          "remember_rules": [
+            "Remember approved rate overrides and recurring estimate errors by shop.",
+            "Remember claims audited and the resulting recommendations."
+          ],
+          "buffer_rules": [
+            "Buffer estimate line comparisons and photo reference notes."
+          ],
+          "never_store": [
+            "Never store claimant bank details, medical records or shop portal credentials."
+          ]
+        },
+        "honesty": {
+          "default_harness": "claude-code",
+          "model": "claude-sonnet-4-5",
+          "tool_permission_note": "Claude Code prompts before tool use and file edits in its default mode.",
+          "mcp_note": "MCP calls run outside agent tool-permission prompt rules."
+        },
+        "budget_share_pct": 34,
+        "kpi_targets": [
+          {
+            "name": "Estimates audited before payment",
+            "target": "100%"
+          },
+          {
+            "name": "Overcharges identified",
+            "target": "Above 92%"
+          }
+        ],
+        "stages": [],
+        "workers": 10
+      },
+      {
+        "id": "subrogation-scout",
+        "kind": "teammate",
+        "name": "Subrogation Opportunity Scout",
+        "parent": "factory-adjustment",
+        "role_title": "Subrogation Opportunity Scout",
+        "job_brief": "Identify third-party liability and recovery opportunities from loss facts, police reports and estimate audits, documenting evidence for the adjuster.",
+        "input_artifacts": [
+          "Estimate Audit Result",
+          "Loss Investigation Notes",
+          "Police and Incident Reports"
+        ],
+        "output_artifacts": [
+          "Subrogation Recovery Memo",
+          "Liability Evidence Index"
+        ],
+        "precheck_script_spec": "Skip claims with no new investigation notes or audit results since the last recovery review.",
+        "required_integrations": [
+          {
+            "name": "Claims Management System",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "Police Report Portal",
+            "scope": "read",
+            "live_browser": true
+          },
+          {
+            "name": "Recovery Ledger",
+            "scope": "write",
+            "live_browser": false
+          }
+        ],
+        "egress_template": [
+          "claims.example-insurer.net",
+          "reports.example-police.gov"
+        ],
+        "memory_policy": {
+          "remember_rules": [
+            "Remember recovery criteria and successful subrogation patterns.",
+            "Remember claims evaluated and recovery recommendations."
+          ],
+          "buffer_rules": [
+            "Buffer liability evidence notes and report references."
+          ],
+          "never_store": [
+            "Never store claimant medical records, identity documents, bank details or credentials."
+          ]
+        },
+        "honesty": {
+          "default_harness": "opencode",
+          "model": "opencode/big-pickle",
+          "tool_permission_note": "OpenCode prompts before gated tools and file edits unless a mode turns prompts off.",
+          "mcp_note": "MCP calls run outside agent tool-permission prompt rules."
+        },
+        "budget_share_pct": 24,
+        "kpi_targets": [
+          {
+            "name": "Recovery candidates referred",
+            "target": "Above 90% of eligible claims"
+          },
+          {
+            "name": "Referral time",
+            "target": "Under 3 business days"
+          }
+        ],
+        "stages": []
+      }
+    ],
+    "edges": [
+      {
+        "from": "factory-intake",
+        "to": "gate-adjuster",
+        "kind": "reports_to"
+      },
+      {
+        "from": "factory-adjustment",
+        "to": "gate-adjuster",
+        "kind": "reports_to"
+      },
+      {
+        "from": "fnol-coordinator",
+        "to": "factory-intake",
+        "kind": "reports_to"
+      },
+      {
+        "from": "coverage-analyst",
+        "to": "factory-intake",
+        "kind": "reports_to"
+      },
+      {
+        "from": "triage-router",
+        "to": "factory-intake",
+        "kind": "reports_to"
+      },
+      {
+        "from": "estimate-auditors",
+        "to": "factory-adjustment",
+        "kind": "reports_to"
+      },
+      {
+        "from": "subrogation-scout",
+        "to": "factory-adjustment",
+        "kind": "reports_to"
+      },
+      {
+        "from": "fnol-coordinator",
+        "to": "coverage-analyst",
+        "kind": "hands_off_to",
+        "artifact_name": "First Notice of Loss Packet"
+      },
+      {
+        "from": "coverage-analyst",
+        "to": "triage-router",
+        "kind": "hands_off_to",
+        "artifact_name": "Coverage Analysis Memo"
+      },
+      {
+        "from": "triage-router",
+        "to": "estimate-auditors",
+        "kind": "hands_off_to",
+        "artifact_name": "Complex Claim Triage Order"
+      },
+      {
+        "from": "estimate-auditors",
+        "to": "subrogation-scout",
+        "kind": "hands_off_to",
+        "artifact_name": "Estimate Audit Result"
+      }
+    ]
+  },
+  {
+    "id": "cybersecurity-mssp-alert-to-containment-continuous-audit",
+    "version": 1,
+    "industry": "cybersecurity",
+    "complexity": "multi_factory_org",
+    "process_name": "Alert-to-Containment & Continuous Audit Evidence",
+    "process_stages": [
+      {
+        "name": "Alert Enrichment",
+        "entry_criteria": "SIEM, EDR or cloud security alerts arrive across monitored tenants.",
+        "completion_criteria": "Alerts are correlated, enriched with asset and identity context and classified for response.",
+        "escalation_sla": "Escalate a confirmed high-severity threat to the SOC lead within 10 minutes."
+      },
+      {
+        "name": "Detection Tuning",
+        "entry_criteria": "Enriched alert clusters reveal false positives or coverage gaps.",
+        "completion_criteria": "Detection rule changes are proposed with evidence and test cases for a human reviewer.",
+        "escalation_sla": "Escalate a noisy critical detection to the SOC lead within one business day."
+      },
+      {
+        "name": "Containment Preparation",
+        "entry_criteria": "A confirmed threat needs containment action.",
+        "completion_criteria": "A containment plan with affected hosts, accounts and rollback steps is ready for the SOC lead to execute.",
+        "escalation_sla": "Deliver the containment plan within 15 minutes of confirmation."
+      },
+      {
+        "name": "Continuous Audit Evidence",
+        "entry_criteria": "Control monitoring windows and access review cycles open.",
+        "completion_criteria": "Read-only evidence is collected into a hash-chained bundle and access gaps are documented for human sign-off.",
+        "escalation_sla": "Escalate missing control evidence to the compliance owner within 2 business days."
+      }
+    ],
+    "nodes": [
+      {
+        "id": "scope-soc",
+        "kind": "group_scope",
+        "name": "MSSP Security Operations Scope",
+        "client": null,
+        "budget_share_pct": 0.0,
+        "input_artifacts": [],
+        "output_artifacts": [],
+        "required_integrations": [],
+        "egress_template": [],
+        "kpi_targets": [],
+        "stages": []
+      },
+      {
+        "id": "gate-soc",
+        "kind": "human_gate",
+        "name": "SOC Lead / CISO Delegate",
+        "role": "Admin",
+        "parent": null,
+        "forbidden_agent_actions": [
+          "Isolate or shut down production hosts",
+          "Revoke IAM credentials, keys or active sessions",
+          "Edit firewall, proxy or egress rules",
+          "Disclose a breach or incident externally",
+          "Sign formal SOC 2 or ISO attestations"
+        ],
+        "budget_share_pct": 0.0,
+        "input_artifacts": [],
+        "output_artifacts": [],
+        "required_integrations": [],
+        "egress_template": [],
+        "kpi_targets": [],
+        "stages": []
+      },
+      {
+        "id": "factory-soc",
+        "kind": "factory",
+        "name": "SOC Factory",
+        "parent": "scope-soc",
+        "stages": [
+          "Alert Enrichment",
+          "Detection Tuning",
+          "Containment Prep"
+        ],
+        "budget_share_pct": 0.0,
+        "input_artifacts": [],
+        "output_artifacts": [],
+        "required_integrations": [],
+        "egress_template": [],
+        "kpi_targets": []
+      },
+      {
+        "id": "factory-grc",
+        "kind": "factory",
+        "name": "GRC Factory",
+        "parent": "scope-soc",
+        "stages": [
+          "Evidence Collection",
+          "Access Review Prep"
+        ],
+        "budget_share_pct": 0.0,
+        "input_artifacts": [],
+        "output_artifacts": [],
+        "required_integrations": [],
+        "egress_template": [],
+        "kpi_targets": []
+      },
+      {
+        "id": "enrichment-analysts",
+        "kind": "swarm_pool",
+        "name": "Alert Enrichment Analyst Pool",
+        "parent": "factory-soc",
+        "role_title": "Alert Enrichment Analyst",
+        "job_brief": "Correlate security alerts with asset inventory, identity context and threat intelligence, classifying severity and preparing containment options for the SOC lead.",
+        "input_artifacts": [
+          "SIEM Alert Stream",
+          "Asset Inventory",
+          "Identity Directory Context",
+          "Threat Intelligence Feed"
+        ],
+        "output_artifacts": [
+          "Enriched Alert Cluster",
+          "Incident Evidence Snapshot",
+          "Containment Plan Draft"
+        ],
+        "precheck_script_spec": "Skip when no new alerts or asset context changes arrived since the last enrichment cursor.",
+        "required_integrations": [
+          {
+            "name": "SIEM Alert API",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "Asset Inventory",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "Identity Directory",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "Ticketing System",
+            "scope": "write",
+            "live_browser": false
+          }
+        ],
+        "egress_template": [
+          "api.siem.example-security.net",
+          "assets.example-enterprise.net",
+          "graph.microsoft.com"
+        ],
+        "memory_policy": {
+          "remember_rules": [
+            "Remember confirmed alert classifications and tenant-specific asset context.",
+            "Remember recurring false-positive patterns and approved enrichment rules."
+          ],
+          "buffer_rules": [
+            "Buffer alert evidence excerpts and asset lookup results."
+          ],
+          "never_store": [
+            "Never store credentials, session tokens, private keys or full packet captures."
+          ]
+        },
+        "honesty": {
+          "default_harness": "codex",
+          "model": "gpt-5",
+          "tool_permission_note": "Codex asks before shell commands and file edits; approve each gated action in the app.",
+          "mcp_note": "MCP calls run outside agent tool-permission prompt rules."
+        },
+        "budget_share_pct": 34,
+        "kpi_targets": [
+          {
+            "name": "High-severity alerts enriched",
+            "target": "Within 5 minutes"
+          },
+          {
+            "name": "Alert triage accuracy",
+            "target": "Above 95%"
+          }
+        ],
+        "stages": [],
+        "workers": 16
+      },
+      {
+        "id": "tuning-reviewer",
+        "kind": "teammate",
+        "name": "Detection Tuning Reviewer",
+        "parent": "factory-soc",
+        "role_title": "Detection Tuning Reviewer",
+        "job_brief": "Review enriched alert clusters for false positives and coverage gaps and draft detection rule changes with test cases for a person to approve.",
+        "input_artifacts": [
+          "Enriched Alert Cluster",
+          "Detection Rule Repository",
+          "Alert Tuning History"
+        ],
+        "output_artifacts": [
+          "Detection Tuning Change Record",
+          "Rule Test Cases"
+        ],
+        "precheck_script_spec": "Skip when no enriched alert clusters or detection rule changes were published since the last tuning review.",
+        "required_integrations": [
+          {
+            "name": "Detection Rule Repository",
+            "scope": "write",
+            "live_browser": false
+          },
+          {
+            "name": "SIEM Alert API",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "Change Review Queue",
+            "scope": "write",
+            "live_browser": false
+          }
+        ],
+        "egress_template": [
+          "api.siem.example-security.net",
+          "git.example-security.net"
+        ],
+        "memory_policy": {
+          "remember_rules": [
+            "Remember approved tuning decisions and suppressed false-positive signatures.",
+            "Remember rule changes proposed and their measured effect."
+          ],
+          "buffer_rules": [
+            "Buffer rule test results and alert sample references."
+          ],
+          "never_store": [
+            "Never store credentials, tenant secrets or personal data from alert samples."
+          ]
+        },
+        "honesty": {
+          "default_harness": "claude-code",
+          "model": "claude-sonnet-4-5",
+          "tool_permission_note": "Claude Code prompts before tool use and file edits in its default mode.",
+          "mcp_note": "MCP calls run outside agent tool-permission prompt rules."
+        },
+        "budget_share_pct": 16,
+        "kpi_targets": [
+          {
+            "name": "High-noise rules reviewed",
+            "target": "Weekly"
+          },
+          {
+            "name": "False-positive reduction after tuning",
+            "target": "Above 25%"
+          }
+        ],
+        "stages": []
+      },
+      {
+        "id": "evidence-collector",
+        "kind": "teammate",
+        "name": "Control Evidence Collector",
+        "parent": "factory-grc",
+        "role_title": "Control Evidence Collector",
+        "job_brief": "Gather read-only control evidence from Cloud, identity and ticketing APIs into a hash-chained bundle mapped to each control objective and audit period.",
+        "input_artifacts": [
+          "Control Matrix",
+          "Audit Period Schedule",
+          "Access Review Gap Register",
+          "Detection Tuning Change Record"
+        ],
+        "output_artifacts": [
+          "Control Evidence Bundle",
+          "Evidence Gap Report"
+        ],
+        "precheck_script_spec": "Skip when the audit period has no new control window and the evidence bundle hash matches the stored hash.",
+        "required_integrations": [
+          {
+            "name": "Cloud Configuration API",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "Identity Directory",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "Ticketing System",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "Evidence Store",
+            "scope": "write",
+            "live_browser": false
+          }
+        ],
+        "egress_template": [
+          "api.cloud.example-enterprise.net",
+          "graph.microsoft.com",
+          "api.ticketing.example-enterprise.net"
+        ],
+        "memory_policy": {
+          "remember_rules": [
+            "Remember control-to-evidence mappings and accepted auditor evidence formats.",
+            "Remember evidence bundles collected and their hash references."
+          ],
+          "buffer_rules": [
+            "Buffer collection errors and control query results."
+          ],
+          "never_store": [
+            "Never store customer data, credentials, secrets or raw employee records beyond the evidence reference."
+          ]
+        },
+        "honesty": {
+          "default_harness": "opencode",
+          "model": "opencode/big-pickle",
+          "tool_permission_note": "OpenCode prompts before gated tools and file edits unless a mode turns prompts off.",
+          "mcp_note": "MCP calls run outside agent tool-permission prompt rules."
+        },
+        "budget_share_pct": 30,
+        "kpi_targets": [
+          {
+            "name": "Controls with evidence in period",
+            "target": "100%"
+          },
+          {
+            "name": "Evidence bundle verified hash",
+            "target": "100%"
+          }
+        ],
+        "stages": []
+      },
+      {
+        "id": "access-reviewer",
+        "kind": "teammate",
+        "name": "Access Review Prep Specialist",
+        "parent": "factory-grc",
+        "role_title": "Access Review Prep Specialist",
+        "job_brief": "Prepare periodic access review packets from identity directory roles, group memberships and prior approvals, flagging gaps for a human reviewer.",
+        "input_artifacts": [
+          "Identity Directory Export",
+          "Prior Access Review Decisions",
+          "Role Matrix",
+          "Control Evidence Bundle"
+        ],
+        "output_artifacts": [
+          "Access Review Gap Register",
+          "Access Review Packet"
+        ],
+        "precheck_script_spec": "Skip when the identity directory snapshot and role matrix match the last review baseline.",
+        "required_integrations": [
+          {
+            "name": "Identity Directory",
+            "scope": "read",
+            "live_browser": false
+          },
+          {
+            "name": "Governance Review Tracker",
+            "scope": "write",
+            "live_browser": false
+          }
+        ],
+        "egress_template": [
+          "graph.microsoft.com",
+          "api.ticketing.example-enterprise.net"
+        ],
+        "memory_policy": {
+          "remember_rules": [
+            "Remember approved role mappings and recurring access exceptions.",
+            "Remember access review cycles completed."
+          ],
+          "buffer_rules": [
+            "Buffer role membership differences for the current review cycle."
+          ],
+          "never_store": [
+            "Never store credentials, personal contact details or private HR records."
+          ]
+        },
+        "honesty": {
+          "default_harness": "codex",
+          "model": "gpt-5",
+          "tool_permission_note": "Codex asks before shell commands and file edits; approve each gated action in the app.",
+          "mcp_note": "MCP calls run outside agent tool-permission prompt rules."
+        },
+        "budget_share_pct": 20,
+        "kpi_targets": [
+          {
+            "name": "Access review packets ready on time",
+            "target": "100%"
+          },
+          {
+            "name": "Privileged accounts covered",
+            "target": "100%"
+          }
+        ],
+        "stages": []
+      }
+    ],
+    "edges": [
+      {
+        "from": "factory-soc",
+        "to": "gate-soc",
+        "kind": "reports_to"
+      },
+      {
+        "from": "factory-grc",
+        "to": "gate-soc",
+        "kind": "reports_to"
+      },
+      {
+        "from": "enrichment-analysts",
+        "to": "factory-soc",
+        "kind": "reports_to"
+      },
+      {
+        "from": "tuning-reviewer",
+        "to": "factory-soc",
+        "kind": "reports_to"
+      },
+      {
+        "from": "evidence-collector",
+        "to": "factory-grc",
+        "kind": "reports_to"
+      },
+      {
+        "from": "access-reviewer",
+        "to": "factory-grc",
+        "kind": "reports_to"
+      },
+      {
+        "from": "enrichment-analysts",
+        "to": "tuning-reviewer",
+        "kind": "hands_off_to",
+        "artifact_name": "Enriched Alert Cluster"
+      },
+      {
+        "from": "enrichment-analysts",
+        "to": "evidence-collector",
+        "kind": "hands_off_to",
+        "artifact_name": "Incident Evidence Snapshot"
+      },
+      {
+        "from": "tuning-reviewer",
+        "to": "evidence-collector",
+        "kind": "hands_off_to",
+        "artifact_name": "Detection Tuning Change Record"
+      },
+      {
+        "from": "access-reviewer",
+        "to": "evidence-collector",
+        "kind": "hands_off_to",
+        "artifact_name": "Access Review Gap Register"
+      }
+    ]
+  }
+]

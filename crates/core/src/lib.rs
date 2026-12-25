@@ -1,11 +1,13 @@
 //! Wire protocol shared by desktop ⇄ server ⇄ sandboxd (same frames on every hop).
 //! Frames are `postcard(version) ++ postcard(payload)`.
+pub mod blueprint;
 pub mod capacity;
 pub mod changes;
 pub mod license;
 pub mod local_models;
 pub mod security;
 pub mod teammates;
+pub mod workspace;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 pub const VERSION: u16 = 1;
@@ -561,6 +563,81 @@ pub enum Cmd {
         teammate: Id,
         active: bool,
     },
+    /// Human-started chats only for the sidebar, capped and newest human activity first. Answered with
+    /// `Msg::Sidebar`; automated runs, heartbeats and skipped checks never appear here.
+    Sidebar,
+    /// One keyset-paginated page of the execution ledger. Answered with `Msg::RunLedger`.
+    RunLedger {
+        node: Option<Id>,
+        /// `all`, `exceptions`, `deliverables`, `skipped` or `unreported`.
+        filter: String,
+        cursor: Option<String>,
+        limit: u32,
+    },
+    /// Action-needed exceptions grouped by teammate or loop, plus unread mentions. Answered with
+    /// `Msg::ActionInbox`.
+    ActionInbox,
+    /// Org chart topology and rollups (never a scan over raw runs or threads). Answered with `Msg::OrgChart`.
+    OrgChart {
+        scope: Option<Id>,
+    },
+    /// The validated Org Chart Blueprints on this runner. Answered with `Msg::Blueprints`.
+    Blueprints,
+    /// Atomically deploy a blueprint with every human gate assigned to a real person. All new teammates are
+    /// created paused and no schedule is armed. Answered with `Msg::Deployed`.
+    DeployBlueprint {
+        blueprint: Id,
+        scope: String,
+        budget_usd: f64,
+        /// `(blueprint human_gate node id, team member id)` for every human gate.
+        gates: Vec<(Id, Id)>,
+        /// `(blueprint node id, integration binding)`; an empty binding persists as `blocked_unconfigured`.
+        integrations: Vec<(Id, String)>,
+    },
+    /// Lightweight configuration revision history for a teammate. Answered with `Msg::TeammateConfig`.
+    TeammateConfig {
+        teammate: Id,
+    },
+    /// Mark a ledger exception as reviewed (or reopen it). Answered with `Msg::Ack`; the client refetches the ledger.
+    ReviewRun {
+        id: Id,
+        reviewed: bool,
+    },
+    /// Save a durable fact directly into a teammate's long-term memory (e.g. promoting a buffer note or
+    /// resolving a contradiction from the brain editor). Answered with `Msg::TeammateMemories`.
+    SaveTeammateFact {
+        teammate: Id,
+        text: String,
+    },
+    /// Set a buffer note's status (`consolidated` when promoted, `dismissed` when discarded). Answered with
+    /// `Msg::TeammateBrain`.
+    ResolveTeammateNote {
+        teammate: Id,
+        id: Id,
+        /// `consolidated` or `dismissed`.
+        status: String,
+    },
+    /// A teammate's quiet hours, background route, per-teammate egress and approval rules.
+    /// Answered with `Msg::TeammateSettings`.
+    TeammateSettings {
+        teammate: Id,
+    },
+    /// Save a teammate's behavior settings. Answered with `Msg::TeammateSettings` and a new revision.
+    SaveTeammateSettings {
+        teammate: Id,
+        settings: crate::workspace::TeammateSettings,
+    },
+    /// Restore a teammate's loop and settings from a saved configuration revision. Answered with
+    /// `Msg::ConfigRolledBack`.
+    RollbackTeammate {
+        teammate: Id,
+        rev: u32,
+    },
+    /// Run and store a dry-run consolidation diff without modifying memory. Answered with
+    /// `Msg::ConsolidationDiff`.
+    ConsolidationDiff {
+        teammate: Id,
+    },
 }
 
 /// One stage of a [`Cmd::MergeStages`]: its own commit and whether its changes go into the merge.
@@ -880,6 +957,29 @@ pub enum Msg {
     },
     /// Reporting lines for the org chart; reply to `Cmd::TeammateOrg` and sent after manager or deletion changes.
     TeammateOrg(Vec<TeammateLink>),
+    /// Recent human chats for the sidebar; the reply to `Cmd::Sidebar`.
+    Sidebar(crate::workspace::Sidebar),
+    /// One page of the execution ledger; the reply to `Cmd::RunLedger`.
+    RunLedger(crate::workspace::RunLedgerPage),
+    /// Grouped action-needed exceptions; the reply to `Cmd::ActionInbox`.
+    ActionInbox(crate::workspace::ActionInbox),
+    /// Topology and rollups for the org chart; the reply to `Cmd::OrgChart`.
+    OrgChart(crate::workspace::OrgChart),
+    /// The validated blueprints; the reply to `Cmd::Blueprints`.
+    Blueprints(Vec<crate::blueprint::OrgChartBlueprintV1>),
+    /// A deployed blueprint's scope and counts; the reply to `Cmd::DeployBlueprint`.
+    Deployed(crate::workspace::Deployed),
+    /// A teammate's configuration revision history; the reply to `Cmd::TeammateConfig`.
+    TeammateConfig(crate::workspace::TeammateConfig),
+    /// A teammate's behavior settings; the reply to `Cmd::TeammateSettings` and `Cmd::SaveTeammateSettings`.
+    TeammateSettings(crate::workspace::TeammateSettings),
+    /// A stored dry-run consolidation diff; the reply to `Cmd::ConsolidationDiff`.
+    ConsolidationDiff(crate::workspace::ConsolidationDiff),
+    /// Confirmation that a saved revision was restored.
+    ConfigRolledBack {
+        teammate: Id,
+        rev: u32,
+    },
 }
 
 /// Automatic context compaction: after a turn fills the context to `percent`, the runner asks the harness to

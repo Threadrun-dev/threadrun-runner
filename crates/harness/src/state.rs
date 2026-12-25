@@ -151,8 +151,12 @@ impl Episode {
         push_unique(&mut self.entropy.files_touched, &path, 200);
         let lower = path.to_ascii_lowercase();
         let name = lower.rsplit('/').next().unwrap_or(&lower);
-        if lower.contains("/test") || lower.starts_with("test") || name.contains("_test.") || name.contains(".test.")
-            || name.contains(".spec.") || name.starts_with("spec_")
+        if lower.contains("/test")
+            || lower.starts_with("test")
+            || name.contains("_test.")
+            || name.contains(".test.")
+            || name.contains(".spec.")
+            || name.starts_with("spec_")
         {
             push_unique(&mut self.entropy.test_files_touched, &path, 200);
         }
@@ -162,15 +166,7 @@ impl Episode {
         self.updated_at = now;
     }
 
-    pub fn record_turn(
-        &mut self,
-        model: &str,
-        status: &str,
-        usage: (u64, u64),
-        tools: u32,
-        evidence: &str,
-        now: u64,
-    ) {
+    pub fn record_turn(&mut self, model: &str, status: &str, usage: (u64, u64), tools: u32, evidence: &str, now: u64) {
         if self.turns.len() >= 200 {
             let keep = self.turns.len() - 199;
             self.turns.drain(..keep);
@@ -249,6 +245,8 @@ fn string_list(value: Option<&Value>, max_items: usize, max_chars: usize) -> Opt
     Some(out)
 }
 
+type StringListField = fn(&mut TaskState) -> &mut Vec<String>;
+
 impl TaskState {
     /// Applies a `task_state` tool call. Missing fields stay as they are; arrays replace their field. With no
     /// fields the call is a read and leaves the state untouched.
@@ -261,7 +259,7 @@ impl TaskState {
                 changed = true;
             }
         }
-        let fields: [(&str, fn(&mut Self) -> &mut Vec<String>); 4] = [
+        let fields: [(&str, StringListField); 4] = [
             ("requirements", |s| &mut s.requirements),
             ("plan", |s| &mut s.plan),
             ("open_questions", |s| &mut s.open_questions),
@@ -359,22 +357,16 @@ impl TaskState {
         if self.checks.iter().any(|check| !check.passed) {
             return "failed";
         }
-        if self.requirements.is_empty() || self.missing_requirements().is_empty() {
-            "verified"
-        } else {
-            "partial"
-        }
+        if self.requirements.is_empty() || self.missing_requirements().is_empty() { "verified" } else { "partial" }
     }
 
     /// A short, harness-written footer shown once per turn so the person can see what was actually verified.
     pub fn evidence_footer(&self) -> String {
         let passed = self.checks.iter().filter(|check| check.passed).count();
         match self.evidence_status() {
-            "verified" => format!(
-                "Evidence: verified — {} passing check{}.",
-                passed,
-                if passed == 1 { "" } else { "s" }
-            ),
+            "verified" => {
+                format!("Evidence: verified — {} passing check{}.", passed, if passed == 1 { "" } else { "s" })
+            }
             "partial" => {
                 let missing = self.missing_requirements();
                 format!(
@@ -495,11 +487,10 @@ pub fn looks_like_secret(text: &str) -> bool {
         return true;
     }
     let prefixes = ["ghp_", "github_pat_", "gho_", "sk-", "xoxb-", "xoxp-", "akia", "aiza"];
-    text.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | '(' | ')' | '`'))
-        .any(|part| {
-            let part = part.trim().trim_start_matches("token=").trim_start_matches("key=");
-            prefixes.iter().any(|prefix| part.to_ascii_lowercase().starts_with(prefix))
-        })
+    text.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | '(' | ')' | '`')).any(|part| {
+        let part = part.trim().trim_start_matches("token=").trim_start_matches("key=");
+        prefixes.iter().any(|prefix| part.to_ascii_lowercase().starts_with(prefix))
+    })
 }
 
 /// Adds a durable fact unless the same text is already remembered. Returns true when it was added.
@@ -544,9 +535,7 @@ pub fn compaction_cut(history: &[Value], keep: usize) -> usize {
         return 0;
     }
     let target = history.len().saturating_sub(keep);
-    if let Some(offset) =
-        history[target..].iter().position(|message| message["role"].as_str() == Some("user"))
-    {
+    if let Some(offset) = history[target..].iter().position(|message| message["role"].as_str() == Some("user")) {
         return target + offset;
     }
     let mut cut = target;
@@ -573,8 +562,12 @@ pub fn summarize_repo_map(mut files: Vec<String>) -> String {
         if is_manifest(name) {
             push_unique(&mut manifests, path, 30);
         }
-        if lower.contains("/test") || lower.starts_with("test") || name.contains("_test.") || name.contains(".test.")
-            || name.contains(".spec.") || lower.contains("/specs/")
+        if lower.contains("/test")
+            || lower.starts_with("test")
+            || name.contains("_test.")
+            || name.contains(".test.")
+            || name.contains(".spec.")
+            || lower.contains("/specs/")
         {
             push_unique(&mut tests, path, 30);
         }
@@ -610,7 +603,6 @@ pub fn summarize_repo_map(mut files: Vec<String>) -> String {
     }
     clip(&out, 12_000)
 }
-
 
 #[cfg(test)]
 mod tests {
