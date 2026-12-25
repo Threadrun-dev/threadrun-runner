@@ -7,6 +7,7 @@
 //! test suite, and the same validator gates deployments on the control plane.
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
+use yaml_rust::{Yaml, YamlEmitter, YamlLoader};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -571,6 +572,80 @@ pub fn validate(bp: &OrgChartBlueprintV1) -> Result<(), Vec<String>> {
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
+fn json_to_yaml(value: &serde_json::Value) -> Yaml {
+    match value {
+        serde_json::Value::Null => Yaml::Null,
+        serde_json::Value::Bool(b) => Yaml::Boolean(*b),
+        serde_json::Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Yaml::Integer(i)
+            } else if let Some(u) = n.as_u64() {
+                Yaml::Integer(u as i64)
+            } else {
+                Yaml::Real(n.to_string())
+            }
+        }
+        serde_json::Value::String(s) => Yaml::String(s.clone()),
+        serde_json::Value::Array(items) => Yaml::Array(items.iter().map(json_to_yaml).collect()),
+        serde_json::Value::Object(map) => {
+            let mut out = yaml_rust::yaml::Hash::new();
+            for (key, value) in map {
+                out.insert(Yaml::String(key.clone()), json_to_yaml(value));
+            }
+            Yaml::Hash(out)
+        }
+    }
+}
+
+fn yaml_to_json(value: &Yaml) -> Result<serde_json::Value, String> {
+    Ok(match value {
+        Yaml::Null => serde_json::Value::Null,
+        Yaml::Boolean(b) => serde_json::Value::Bool(*b),
+        Yaml::Integer(i) => serde_json::Value::Number((*i).into()),
+        Yaml::Real(s) => {
+            let n: f64 = s.parse().map_err(|_| format!("invalid number {s:?}"))?;
+            serde_json::Number::from_f64(n)
+                .map(serde_json::Value::Number)
+                .ok_or_else(|| format!("number {s:?} is not finite"))?
+        }
+        Yaml::String(s) => serde_json::Value::String(s.clone()),
+        Yaml::Array(items) => serde_json::Value::Array(items.iter().map(yaml_to_json).collect::<Result<Vec<_>, _>>()?),
+        Yaml::Hash(map) => {
+            let mut out = serde_json::Map::new();
+            for (key, value) in map {
+                let Yaml::String(key) = key else {
+                    return Err("blueprint YAML keys must be strings".into());
+                };
+                out.insert(key.clone(), yaml_to_json(value)?);
+            }
+            serde_json::Value::Object(out)
+        }
+        Yaml::Alias(_) => return Err("YAML aliases are not supported in a blueprint".into()),
+        Yaml::BadValue => return Err("the YAML could not be read".into()),
+    })
+}
+
+/// Serializes a blueprint as portable YAML for saving, sharing and re-importing.
+pub fn to_yaml(bp: &OrgChartBlueprintV1) -> String {
+    let value = serde_json::to_value(bp).unwrap_or(serde_json::Value::Null);
+    let mut out = String::new();
+    let mut emitter = YamlEmitter::new(&mut out);
+    let _ = emitter.dump(&json_to_yaml(&value));
+    out
+}
+
+/// Parses and strictly validates a blueprint from YAML.
+pub fn from_yaml(text: &str) -> Result<OrgChartBlueprintV1, String> {
+    let docs = YamlLoader::load_from_str(text).map_err(|e| format!("YAML syntax: {e}"))?;
+    let doc = docs.first().ok_or_else(|| "the YAML document is empty".to_string())?;
+    let value = yaml_to_json(doc)?;
+    let bp: OrgChartBlueprintV1 = serde_json::from_value(value).map_err(|e| format!("blueprint shape: {e}"))?;
+    match validate(&bp) {
+        Ok(()) => Ok(bp),
+        Err(errors) => Err(errors.join("; ")),
+    }
+}
+
 /// The six validated built-in blueprints, parsed once from embedded JSON.
 pub fn blueprints() -> &'static [OrgChartBlueprintV1] {
     static LIST: OnceLock<Vec<OrgChartBlueprintV1>> = OnceLock::new();
@@ -722,5 +797,16 @@ mod tests {
             errors.iter().any(|e| e == "orphan node orphan-worker: no reporting path to a human_gate"),
             "{errors:?}"
         );
+    }
+
+    #[test]
+    fn built_in_blueprints_round_trip_as_portable_yaml() {
+        for bp in blueprints() {
+            let yaml = to_yaml(bp);
+            assert!(yaml.contains("process_name:"), "{} exports YAML", bp.id);
+            let back = from_yaml(&yaml).expect("valid exported YAML");
+            assert_eq!(&back, bp);
+        }
+        assert!(from_yaml("id: broken\nversion: 1").is_err());
     }
 }

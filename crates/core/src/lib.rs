@@ -638,6 +638,38 @@ pub enum Cmd {
     ConsolidationDiff {
         teammate: Id,
     },
+    /// Deploy a blueprint with an optional shared Git repository for every created teammate.
+    DeployBlueprintWithRepo {
+        blueprint: Id,
+        scope: String,
+        budget_usd: f64,
+        gates: Vec<(Id, Id)>,
+        integrations: Vec<(Id, String)>,
+        repo: Option<String>,
+    },
+    /// Rename or configure an org node; human gates also take a real accountable owner.
+    SaveOrgNode {
+        node: Id,
+        name: String,
+        role: Option<String>,
+        gate_owner: Option<Id>,
+    },
+    /// Delete an org node and its incident edges; a teammate/swarm node deletes its loop too.
+    DeleteOrgNode {
+        node: Id,
+    },
+    /// Import a YAML Org Chart Blueprint.
+    ImportBlueprint {
+        yaml: String,
+    },
+    /// Export a built-in or imported blueprint as YAML. Answered with `Msg::BlueprintYaml`.
+    ExportBlueprint {
+        blueprint: Id,
+    },
+    /// Delete an imported (non-built-in) blueprint.
+    DeleteBlueprint {
+        blueprint: Id,
+    },
 }
 
 /// One stage of a [`Cmd::MergeStages`]: its own commit and whether its changes go into the merge.
@@ -979,6 +1011,11 @@ pub enum Msg {
     ConfigRolledBack {
         teammate: Id,
         rev: u32,
+    },
+    /// A blueprint exported as YAML; the reply to `Cmd::ExportBlueprint`.
+    BlueprintYaml {
+        blueprint: Id,
+        yaml: String,
     },
 }
 

@@ -11,6 +11,7 @@ serde.workspace = true
 postcard.workspace = true
 sha2 = "0.10"
 serde_json.workspace = true
+yaml-rust.workspace = true
 base64 = "0.22"
 hex = "0.4"
 ed25519-dalek = "2"
